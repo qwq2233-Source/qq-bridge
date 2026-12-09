@@ -13,6 +13,10 @@ QQ ↔ SnowLuma ↔ qq-bridge ↔ DeepSeek Harness ↔ 模型服务
              OneBot v11
 ```
 
+> [!NOTE]
+> **本仓库是 Fork，也是当前仍在维护的版本线。** 上游 [`Derpyu520/qq-bridge`](https://github.com/Derpyu520/qq-bridge) 自 2026-11-11 起停止更新，本仓库接手维护：架构与许可和上游一致，发布线为 `v0.2.1-r2`（对应 DSH `0.2.1-rc.2`），本地增强的设计说明放在 `docs/guides/`。
+> 协议端 **SnowLuma 已停止维护**。桥接本身只依赖 OneBot v11 的 `wsUrl` / `httpUrl` / `accessToken` 三个字段，换端与回滚步骤见[换协议端](docs/guides/ENDPOINT_SWITCH.md)。
+
 ## 能做什么
 
 | 场景 | 功能 |
@@ -21,6 +25,11 @@ QQ ↔ SnowLuma ↔ qq-bridge ↔ DeepSeek Harness ↔ 模型服务
 | 聊天与仿真 | 普通聊天（`chat`）、两代群友仿真（`reserved` / `reserved2`）、自定义角色 |
 | 个人助手 | `closed-agent` 仅限管理员私聊，可使用完整 DSH 工具；请谨慎开启 |
 | 本地管理 | 控制台切换模式、管理白名单与审批、查看日志和模型用量 |
+| 语音 | 把回复合成语音发出（默认 edge-tts 免费，可切 OpenAI / Azure / 硅基流动），见 [TTS](docs/guides/TTS.md) |
+| 视频理解 | 群里的视频转成「联系表截图 + Whisper 转写」再喂给模型，见 [视频理解](docs/guides/VIDEO.md) |
+| 群文件 | 直接读取群文件里的 docx / pdf / xlsx / pptx，见 [群文件与文档](docs/guides/FILES.md) |
+| 机器人记忆 | 接入 meow-memory，记忆按工作区落库、跨会话复用，见 [机器人记忆](docs/guides/MEMORY.md) |
+| 运维自愈 | 一键健康检查 + 守护进程掉线自愈，见 [健康检查](docs/guides/HEALTH.md) 与 [守护进程](docs/guides/SUPERVISOR.md) |
 
 ## 快速开始
 
@@ -80,6 +89,10 @@ Windows 也可双击 `start.bat` 以守护模式运行，关闭窗口即停止�
 | --- | --- |
 | 安装、升级或排查连接 | [DSH 安装指南](docs/guides/DSH_SETUP.md) |
 | 了解模式、权限与管理命令 | [使用规则](RULES.md) |
+| 用管理员命令（`/recall` `/role` `/silent` …） | [管理员命令](docs/guides/ADMIN_COMMANDS.md) |
+| 换协议端，或 SnowLuma 不可用 | [换协议端](docs/guides/ENDPOINT_SWITCH.md) |
+| 升级 DSH 前后核对改动 | [DSH 0.2.1 适配记录](docs/guides/DSH_021_ADAPTATION.md) · [0.2.0 适配记录](docs/guides/DSH_020_ADAPTATION.md) |
+| 了解 `state/` 目录与数据落地位置 | [state 目录](docs/guides/STATE.md) |
 | 查看模型用量与费用口径 | [用量看板](docs/guides/TOKEN_USAGE_CONSOLE.md) |
 | 参与开发 | [贡献指南](CONTRIBUTING.md) · [安全基线](docs/guides/SECURITY_BASELINE.md) |
 | 报告安全漏洞 | [安全报告](SECURITY.md) |

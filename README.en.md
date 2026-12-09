@@ -13,6 +13,10 @@ QQ ↔ SnowLuma ↔ qq-bridge ↔ DeepSeek Harness ↔ Model provider
              OneBot v11
 ```
 
+> [!NOTE]
+> **This repository is a fork, and the line still under maintenance.** The upstream [`Derpyu520/qq-bridge`](https://github.com/Derpyu520/qq-bridge) stopped receiving updates on 2026-11-11; this fork continues it with the same architecture and license. The release line is `v0.2.1-r2` (DSH `0.2.1-rc.2`), and `docs/guides/` documents the local additions.
+> The **SnowLuma** backend is no longer maintained either. The bridge only depends on the OneBot v11 fields `wsUrl` / `httpUrl` / `accessToken`; switching endpoints and rolling back is covered in [Switching the OneBot endpoint](docs/guides/ENDPOINT_SWITCH.md).
+
 ## Features
 
 | Use case | Capability |
@@ -21,6 +25,11 @@ QQ ↔ SnowLuma ↔ qq-bridge ↔ DeepSeek Harness ↔ Model provider
 | Chat and simulation | Regular chat (`chat`), two generations of social simulation (`reserved` / `reserved2`), and custom roles |
 | Personal assistant | `closed-agent` grants full DSH tools in owner-only private chats; enable with care |
 | Local management | Console for modes, allowlists, approvals, logs, and model usage |
+| Voice | Sends replies as synthesized speech (edge-tts by default; OpenAI / Azure / SiliconFlow providers supported), see [TTS](docs/guides/TTS.md) |
+| Video understanding | Turns group videos into a contact sheet plus a Whisper transcript for the model, see [Video](docs/guides/VIDEO.md) |
+| Group files | Reads docx / pdf / xlsx / pptx shared in chats, see [Files](docs/guides/FILES.md) |
+| Bot memory | Wires meow-memory into the QQ-side DSH, stored per workspace, see [Memory](docs/guides/MEMORY.md) |
+| Operations | Health checks plus a supervisor that restarts the stack when it drops, see [Health](docs/guides/HEALTH.md) and [Supervisor](docs/guides/SUPERVISOR.md) |
 
 ## Quick start
 
@@ -82,6 +91,10 @@ Most detailed documentation is currently in Chinese.
 | --- | --- |
 | Install, upgrade, or troubleshoot | [DSH setup](docs/guides/DSH_SETUP.md) |
 | Modes, permissions, and commands | [Usage rules](RULES.md) |
+| Admin commands (`/recall`, `/role`, `/silent`, …) | [Admin commands](docs/guides/ADMIN_COMMANDS.md) |
+| Switch the OneBot endpoint | [Endpoint switch](docs/guides/ENDPOINT_SWITCH.md) |
+| Check changes before or after a DSH upgrade | [DSH 0.2.1 notes](docs/guides/DSH_021_ADAPTATION.md) · [DSH 0.2.0 notes](docs/guides/DSH_020_ADAPTATION.md) |
+| Understand the `state/` layout | [State layout](docs/guides/STATE.md) |
 | Model usage and cost estimates | [Usage dashboard](docs/guides/TOKEN_USAGE_CONSOLE.md) |
 | Contribute | [Contributing](CONTRIBUTING.md) · [Security baseline](docs/guides/SECURITY_BASELINE.md) |
 | Report a vulnerability | [Security policy](SECURITY.md) |
