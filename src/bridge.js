@@ -12,7 +12,7 @@ import os from 'node:os';
 import http from 'node:http';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import yaml from 'js-yaml';
 import { extractPresetPrefix, presetPromptBlockers, presetPromptWarnings, renderPresetPromptYaml } from './preset-prompt.js';
 import { GEN1_ROLE_LINE_RE, parseRoleSections, roleCharStats, roleSectionReport, selectRoleText } from './role-card.js';
@@ -1242,6 +1242,15 @@ function loadConfig() {
     dshDownAlertMs: 10 * 60 * 1000,
     digestAt: '09:00',
     ...(file.alerts ?? {})
+  };
+  // A3 备份：每天把 config.json + roles/ + state/ 的小文件打包进 backups/，保留 keep 份。
+  // 不含会话历史与媒体缓存（大且可再生），够用来「还原配置 / 人格 / 状态」。
+  cfg.backup = {
+    enabled: true,
+    at: '04:00',
+    keep: 7,
+    dir: path.resolve(ROOT, '..', 'backups'),
+    ...(file.backup ?? {})
   };
   roleInjectMaxChars = applyRoleInjectLimit(cfg.role.maxInjectChars);
   if (roleInjectMaxChars !== cfg.role.maxInjectChars) {
@@ -9999,6 +10008,34 @@ async function main() {
     sendToQQ(`private:${String(cfg.ownerQQ ?? '')}`, text, { ai: false })
       .catch((error) => log(`日报发送失败：${error?.message ?? error}`));
   }
+  const BACKUP_LAST_FILE = path.join(STATE_DIR, 'backup-last.json');
+  let backupInFlight = false;
+  // A3 每日备份：到点后当天只跑一次；用外部脚本，失败就私聊 owner。
+  function backupTick() {
+    const cfgB = cfg.backup;
+    if (!cfgB || cfgB.enabled !== true) return;
+    const [h, m] = String(cfgB.at ?? '04:00').split(':').map(Number);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return;
+    const now = new Date();
+    const target = new Date(now.getTime());
+    target.setHours(h, m, 0, 0);
+    if (now < target) return;
+    const date = todayKey();
+    if (readJsonSafe(BACKUP_LAST_FILE, null)?.date === date) return;
+    if (backupInFlight) return;
+    backupInFlight = true;
+    const script = path.join(ROOT, 'scripts', 'backup-state.mjs');
+    execFile(process.execPath, [script, '--out', cfgB.dir, '--keep', String(cfgB.keep ?? 7), '--quiet'], { cwd: ROOT, windowsHide: true }, (error) => {
+      backupInFlight = false;
+      if (error) {
+        log(`[backup] 每日备份失败：${String(error?.message ?? error).slice(0, 200)}`);
+        alertOwner(`⚠️ 每日备份失败：${String(error?.message ?? error).slice(0, 200)}`, { throttleKey: 'backup-fail', windowMs: 6 * 60 * 60 * 1000 });
+        return;
+      }
+      atomicWriteJson(BACKUP_LAST_FILE, { date, at: Date.now(), dir: cfgB.dir });
+      log(`[backup] 每日备份完成（${date} → ${cfgB.dir}，保留 ${cfgB.keep ?? 7} 份）`);
+    });
+  }
   let ownerAlertsStarted = false;
   function startOwnerAlerts() {
     if (ownerAlertsStarted) return;
@@ -10018,7 +10055,10 @@ async function main() {
     setInterval(heartbeat, 60_000).unref();
     setInterval(digestTick, 60_000).unref();
     setTimeout(digestTick, 20_000).unref?.();
+    setInterval(backupTick, 5 * 60_000).unref();
+    setTimeout(backupTick, 90_000).unref?.();
     log(`运维告警已启用：连续 ${cfg.alerts?.failAlertAfter ?? 2} 轮失败私聊 owner · DSH 离线 ${Math.round((cfg.alerts?.dshDownAlertMs ?? 600000) / 60000)} 分钟告警 · 日报 ${cfg.alerts?.digestAt ?? '09:00'}`);
+    log(`每日备份：${cfg.backup?.at ?? '04:00'} → ${cfg.backup?.dir}（保留 ${cfg.backup?.keep ?? 7} 份）`);
   }
   async function reportTurnFailure(key, kind, error, notify = true) {
     if (kind === 'error') {
