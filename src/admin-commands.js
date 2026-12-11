@@ -80,6 +80,8 @@ export const ADMIN_COMMANDS = [
   { cmd: '/help', aliases: ['/?', '/命令'], usage: '/help', desc: '列出你能用的管理命令', group: '会话', tier: 'manager' },
   { cmd: '/status', aliases: [], usage: '/status', desc: '运行状态：模式、DSH、会话、队列、语音、日志', group: '会话', tier: 'owner' },
   { cmd: '/reset', aliases: ['/new'], usage: '/reset', desc: '重置当前会话（下次消息开新上下文）', group: '会话', tier: 'owner' },
+  { cmd: '/compact', aliases: ['/压缩'], usage: '/compact', desc: '提前压缩当前会话上下文（DSH /compact）', group: '会话', tier: 'owner' },
+  { cmd: '/model', aliases: ['/模型'], usage: '/model [模型id|默认] [强度]', desc: '查看/切换本会话模型与思考强度', group: '会话', tier: 'owner' },
   { cmd: '/role', aliases: [], usage: '/role [名字|off]', desc: '切换/清除角色（roles/<名字>.md）', group: '会话', tier: 'owner' },
   { cmd: '/silent', aliases: ['/quiet'], usage: '/silent', desc: '静默：群友消息不再回复，仅管理员可对话', group: '消息', tier: 'owner' },
   { cmd: '/active', aliases: ['/speak'], usage: '/active', desc: '退出静默模式', group: '消息', tier: 'owner' },

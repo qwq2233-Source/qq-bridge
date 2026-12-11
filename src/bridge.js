@@ -31,7 +31,7 @@ import { discoverSnowLumaConnection, persistSnowLumaEndpoint, persistToken } fro
 import { resolveWsTarget, planWsPairUpdate, planConfigUpdate } from './ws-token.js';
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
 import { extractForwardIds, forwardIdFromData, sanitizeForwardId, formatForwardResponse } from './forward.js';
-import { resolvePriceTable } from './model-prices.js';
+import { resolvePriceTable, normalizeUsage } from './model-prices.js';
 // 文档抽取（群文件/群友发来的文档）：QQ 侧仿真会话没有本地执行能力，文档只能在桥接进程里解析。
 import { extractDocument, sanitizeFileName, docKindOf } from './qq-docs.js';
 import { createMediaCache, cacheKey, settingsFingerprint } from './media-cache.js';
@@ -42,6 +42,10 @@ import { hashAdminToken, describeAdminTokens, issueAdminToken, revokeAdminTokens
 // TTS（文字转语音）：合成逻辑全在 src/tts/，桥接只负责「谁在什么时候让谁说」。
 import { synthesize as ttsSynthesize, prepareText as ttsPrepareText, normalizeLocale as ttsNormalizeLocale, resolveVoice as ttsResolveVoice, listVoices as ttsListVoices, LOCALE_VOICES, TtsError } from './tts/index.js';
 import { createTokenLedger } from './token-ledger.js';
+// 提示块指纹化：黑话表/表情策略没变化时只发一行「和上次一样」（移植自 dsh-qq，MIT）。
+import { createPromptBlocks } from './prompt-blocks.js';
+// 断线补收：重连后把 WS 断开期间漏掉的群消息当聊天内容补进摘要（同样移植自 dsh-qq）。
+import { createBackfill } from './backfill.js';
 // 视频理解：抽帧拼联系表 + 音轨转写，全部在 src/video-digest.js（复用 video-watch skill）。
 import { digestVideo, probeVideo, makeVideoWorkDir, cleanupVideoWorkDir, VIDEO_DEFAULTS } from './video-digest.js';
 import {
@@ -91,6 +95,8 @@ const VOICE_STATE_FILE = path.join(STATE_DIR, 'voice-state.json');
 const FEEDBACK_FILE = path.join(STATE_DIR, 'feedback.json');
 const TOOL_LOG_FILE = path.join(STATE_DIR, 'tool-calls.jsonl');
 const TOKEN_USAGE_FILE = path.join(STATE_DIR, 'token-usage.jsonl');
+const PROMPT_BLOCKS_FILE = path.join(STATE_DIR, 'prompt-blocks.json');
+const BACKFILL_FILE = path.join(STATE_DIR, 'upstream-seen.json');
 const ACTIVITY_LOG = path.join(STATE_DIR, 'qq-activity.log');
 const BRIDGE_LOG = path.join(STATE_DIR, 'bridge.log');
 // 管理动作审计（2026-10-31）：谁在什么时候执行了什么管理命令。
@@ -855,6 +861,18 @@ function loadConfig() {
       interceptNotify: true,
       ...(file.security ?? {})
     },
+    // 提前压缩（P2）：DSH 的 compaction 只在「快到上限」时才动，QQ 会话是长跑上下文，
+    // 等它触发时往往只剩一轮余量。这里在 turn/end 之后按「上一轮实际输入」主动压一次。
+    compact: {
+      auto: file.compact?.auto !== false,
+      triggerTokens: Number(file.compact?.triggerTokens) > 0 ? Number(file.compact.triggerTokens) : 100000,
+      cooldownMs: Number(file.compact?.cooldownMs) > 0 ? Number(file.compact.cooldownMs) : 10 * 60 * 1000
+    },
+    // 定时静默（P3）：只写时间窗，不写「现在静默」——状态仍归 state/mode.json。
+    // schedule 为空即关闭；owner 私聊永远不受影响（见 shouldBlockSilentReply）。
+    silence: {
+      schedule: Array.isArray(file.silence?.schedule) ? file.silence.schedule : []
+    },
     // 群文件 / 群友发来的文档：按需下载 + 桥接侧抽取。
     // 为什么是「按需」而不是自动下载：QQ 群的文件夹可能很大，自动拉全部文件既费流量
     // 也会把不可信内容灌进模型上下文；模型只在真的要看某个文件时才调 qq_download_file。
@@ -1191,6 +1209,29 @@ function loadConfig() {
     injectDedupeWindowMs: 8000,
     ...(file.role ?? {})
   };
+  // 提示块指纹化：内容不变时把黑话表/表情策略降级成一行，省 token。
+  cfg.promptBlocks = {
+    enabled: true,
+    refreshEveryWakes: 30,
+    refreshEveryMs: 12 * 60 * 60 * 1000,
+    dedupeWindowMs: 8000,
+    ...(file.promptBlocks ?? {})
+  };
+  // 断线补收：只补「刚断不久」的空隙，太久就不补（补了也接不上上下文）。
+  cfg.backfill = {
+    enabled: true,
+    gapMs: 120000,
+    maxAgeMs: 6 * 60 * 60 * 1000,
+    count: 30,
+    ...(file.backfill ?? {})
+  };
+  // 「系统服务重启中，消息已排队」提示：默认全关。用户在群里不需要看到运维提示，
+  // 真要开就用 queueHint.enabled；群里还要额外开 queueHint.groups。
+  cfg.queueHint = {
+    enabled: false,
+    groups: false,
+    ...(file.queueHint ?? {})
+  };
   roleInjectMaxChars = applyRoleInjectLimit(cfg.role.maxInjectChars);
   if (roleInjectMaxChars !== cfg.role.maxInjectChars) {
     log(`人格注入上限已按范围校正为 ${roleInjectMaxChars} 字符（配置值 ${cfg.role.maxInjectChars}，允许 1000~20000）`);
@@ -1246,6 +1287,9 @@ function saveState() {
 // 锁文件存 PID；启动时若该 PID 仍存活则退出（exit 2 = 已有实例），
 // 否则接管。进程退出/崩溃后锁自动失效（PID 校验）。
 const LOCK_FILE = path.join(STATE_DIR, 'bridge.lock');
+// 控制台「关停机器人」写入的标记：supervisor 看到就不自动拉起桥接。
+// 桥接每次成功启动都会删掉它，所以「再开」不需要额外步骤，也不会出现再也起不来。
+const STOP_MARKER_FILE = path.join(STATE_DIR, 'manual-stop.json');
 
 /**
  * 控制台端口是否已被占用 —— 用来判断「是不是真的还有一个桥接在跑」。
@@ -2891,7 +2935,13 @@ async function main() {
     }
     if (cfg.slang?.enabled !== false) {
       const block = buildSlangContext(slangEntries, cfg.slang?.injectMax ?? 8, currentKey);
-      if (block) parts.push(block);
+      if (block) {
+        const decided = promptBlocks.plan(currentKey, 'slang', block, {
+          sessionTag: String(state.sessions?.[currentKey] ?? ''),
+          stub: '【群聊黑话表】和上次一样，没有新变化（继续按前面的理解，不必重复确认）。'
+        });
+        parts.push(decided.text);
+      }
     }
     return parts.join('\n\n') + '\n\n' + promptText;
   }
@@ -3278,9 +3328,28 @@ async function main() {
         : undefined)
   });
 
+  const promptBlocks = createPromptBlocks({ file: PROMPT_BLOCKS_FILE, log: (...args) => log(...args), cfg: cfg.promptBlocks });
+  const backfill = createBackfill({ file: BACKFILL_FILE, log: (...args) => log(...args), cfg: cfg.backfill });
+  // 两份状态都是防抖落盘：被 SIGINT/exit 带走前补一次，别丢最近 1 秒的判定。
+  process.on('exit', () => {
+    try { promptBlocks.flush(); backfill.flush(); } catch {}
+  });
+
   /** sessionId -> 最近一次已知的实际模型。切换模型会让单价差好几倍，所以按会话记。 */
   const sessionModels = new Map();
   const nominalModel = () => cfg.dsh?.model || 'deepseek-flash';
+
+  /**
+   * sessionId -> 最近一轮的输入 token（未命中 + 命中 + 写入三桶相加）。
+   * 为什么不用累计使用量：累计只增不减，压完也不会回落，判断「现在离上限还有多远」
+   * 只能看单轮 usage；DSH 的 inputTokens 只算未命中部分，命中缓存同样占窗口。
+   */
+  const lastPromptTokens = new Map();
+  function promptTokensOf(usage) {
+    if (!usage || typeof usage !== 'object') return 0;
+    const b = normalizeUsage(usage);
+    return b.cacheMiss + b.cacheHit + b.cacheWrite;
+  }
 
   function rememberModel(sessionId, selection) {
     const model = selection?.model;
@@ -3293,6 +3362,9 @@ async function main() {
   function recordSessionUsage(sessionId, event) {
     try {
       if (event?.type === 'model/selection') rememberModel(sessionId, event.data);
+      // 提前压缩的触发源（P2）：记录本轮真实输入量，供 turn/end 后判断是否该压。
+      const promptTokens = promptTokensOf(event?.data?.usage);
+      if (promptTokens > 0) lastPromptTokens.set(sessionId, promptTokens);
       const known = sessionModels.get(sessionId);
       tokenLedger.ingestEvent({
         sessionId,
@@ -3435,6 +3507,8 @@ async function main() {
 
   // 「DSH 重启中，消息已排队」提示：按会话冷却，避免恢复前后的多条消息各提示一次。
   const sendQueueHintOnce = async (key) => {
+    if (!cfg.queueHint || cfg.queueHint.enabled !== true) return;
+    if (String(key).startsWith('group:') && cfg.queueHint.groups !== true) return;
     const now = Date.now();
     if ((queuedHintAt.get(key) ?? 0) + QUEUE_HINT_COOLDOWN_MS < now) {
       queuedHintAt.set(key, now);
@@ -8573,6 +8647,30 @@ async function main() {
           sendJson({ ok: true, archivedCount, stoppedCount });
           return;
         }
+        // ── 一键关停机器人（控制台「关停机器人」） ─────────────────────────────
+        // 与 /api/restart 的区别：先写 state/manual-stop.json，让 supervisor 别再拉起；
+        // 标记里带本次开机时间，跨开机重启的旧标记会被 supervisor 视为失效并清掉
+        //（否则「某天关过一次」会变成「以后开机永远不自愈」）。
+        if (req.method === 'POST' && url.pathname === '/api/shutdown') {
+          try {
+            atomicWriteJson(STOP_MARKER_FILE, {
+              at: Date.now(),
+              bootAt: Date.now() - os.uptime() * 1000,
+              by: 'console'
+            });
+          } catch (error) {
+            log(`写手动停机标记失败：${error?.message ?? error}`);
+          }
+          sendJson({ ok: true, message: '机器人已关停（守护进程不会再拉起）。要重新启动：双击 start-all.cmd 或 start-supervisor.cmd。' });
+          setTimeout(() => {
+            log('控制台：一键关停机器人（桥接退出）');
+            try { saveState(); } catch (error) { log('停机前保存会话映射失败:', error?.message ?? error); }
+            try { saveSocialV2State(); } catch (error) { log('停机前保存二代会话状态失败:', error?.message ?? error); }
+            releaseLock();
+            process.exit(0);
+          }, 500);
+          return;
+        }
         // ── 重启桥接（守护模式下 5 秒后自动拉起） ──────────────────────────────
         if (req.method === 'POST' && url.pathname === '/api/restart') {
           sendJson({ ok: true, message: '正在重启桥接（若由守护窗口启动，5 秒后自动恢复）…' });
@@ -9736,9 +9834,68 @@ async function main() {
   }
 
   // 静默模式：除 owner 私聊外，不发送任何在途 AI 回复。
+  // 定时静默（P3）：config.json 的 silence.schedule = [{ from:'23:00', to:'08:00', scope:'groups' }]。
+  // scope: groups（只压群）/ private（只压私聊）/ all（全部，owner 私聊仍豁免）。
+  // 为什么在桥接硬拦而不是靠提示词：深夜让模型「少说话」必然失效，还白烧 token。
+  function parseClockMinutes(value) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(value ?? '').trim());
+    if (!m) return null;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (h > 23 || min > 59) return null;
+    return h * 60 + min;
+  }
+
+  function inSilenceSchedule(key, now = new Date()) {
+    const list = cfg.silence?.schedule;
+    if (!Array.isArray(list) || list.length === 0) return false;
+    if (key === `private:${String(cfg.ownerQQ ?? '')}`) return false;
+    const kind = String(key).split(':')[0];
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+    for (const win of list) {
+      if (!win || typeof win !== 'object') continue;
+      const scope = String(win.scope ?? (win.groups === true ? 'groups' : 'all'));
+      if (scope === 'groups' && kind !== 'group') continue;
+      if (scope === 'private' && kind !== 'private') continue;
+      const from = parseClockMinutes(win.from);
+      const to = parseClockMinutes(win.to);
+      // from === to 视为「未配置」而不是「全天」：写错一位数字就整天不响太伤了。
+      if (from === null || to === null || from === to) continue;
+      // 跨零点（23:00 -> 08:00）：now >= from 或 now < to 两段都算在窗内。
+      if (from < to ? (nowMin >= from && nowMin < to) : (nowMin >= from || nowMin < to)) return true;
+    }
+    return false;
+  }
+
   function shouldBlockSilentReply(key) {
-    const roleState = readRoleState();
-    return roleState.mode === 'silent' && key !== `private:${String(cfg.ownerQQ ?? '')}`;
+    if (key === `private:${String(cfg.ownerQQ ?? '')}`) return false;
+    if (readRoleState().mode === 'silent') return true;
+    return inSilenceSchedule(key);
+  }
+
+  // ── P3 额度/限流人话提示 ───────────────────────────────────────────────
+  // 群聊里仍然只发既有的固定提示（不暴露内部状态）；人话只私聊 owner，
+  // 因为他需要区分「没额度了」「被限流了」「上下文爆了」，群友不需要。
+  function humanizeAgentError(detail) {
+    const t = String(detail ?? '');
+    if (/insufficient|balance|余额|额度|quota|billing|402/i.test(t)) return { kind: 'quota', text: '模型账户额度不足（需要充值或换额度）' };
+    if (/429|rate ?limit|too many requests|限流/i.test(t)) return { kind: 'rate', text: '模型请求被限流（通常几分钟后自行恢复）' };
+    if (/context|too long|token limit|上下文/i.test(t)) return { kind: 'context', text: '上下文超出模型上限（已尝试自动压缩）' };
+    if (/timeout|timed out|ETIMEDOUT/i.test(t)) return { kind: 'timeout', text: '模型响应超时' };
+    if (/401|403|unauthorized|invalid api key|api key|鉴权/i.test(t)) return { kind: 'auth', text: '模型凭据无效（检查 DSH 登录/密钥）' };
+    return { kind: 'other', text: '' };
+  }
+
+  const ownerNoticeAt = new Map(); // kind -> 上次私聊 owner 的时间（同类 30 分钟一条）
+  function notifyOwnerModelIssue(key, human, detail) {
+    const ownerQQ = String(cfg.ownerQQ ?? '');
+    const ownerKey = `private:${ownerQQ}`;
+    if (!ownerQQ || key === ownerKey) return; // 本来就是 owner 在对话：他自己会看到
+    const now = Date.now();
+    if (now - (ownerNoticeAt.get(human.kind) ?? 0) < 30 * 60 * 1000) return;
+    ownerNoticeAt.set(human.kind, now);
+    sendToQQ(ownerKey, `⚠️ 模型侧问题：${human.text}\n来源会话：${key}\n原始错误：${detail.slice(0, 200)}`, { ai: false })
+      .catch((error) => log(`通知 owner 失败：${error?.message ?? error}`));
   }
 
   async function reportTurnFailure(key, kind, error, notify = true) {
@@ -9746,6 +9903,15 @@ async function main() {
       const detail = redactSensitiveText(redactKnownTokensOnly(String(error?.message ?? error ?? '未知错误'))).slice(0, 500);
       log(`⚠️ agent 处理出错 (${key})：${detail}`);
       appendActivity(`${key} agent 处理出错：${detail.slice(0, 80)}`);
+      const human = humanizeAgentError(detail);
+      if (human.kind !== 'other') {
+        log(`模型侧问题判定：${human.kind}（${key}）`);
+        notifyOwnerModelIssue(key, human, detail);
+        // 上下文超限是「可自愈」的：顺手压一次，下一条消息通常就能继续。
+        if (human.kind === 'context' && state.sessions[key]) {
+          compactSession(state.sessions[key], key, { reason: '上下文超限兜底' }).catch(() => {});
+        }
+      }
     } else {
       log(`⏹️ 回合被中止 (${key})`);
     }
@@ -9780,14 +9946,60 @@ async function main() {
   const modelAppliedSessions = new Map(); // sessionId -> 已应用的 modelSelectionEpoch
   // key -> 上次给 QQ 发「我卡了一下」的时间：报错提示要限流，但不能带任何原文
   const errorNoticeAt = new Map();
+
+  // ── P3 按会话选模型 ─────────────────────────────────────────────────────
+  // 覆盖存 state/models.json（不写 config.json）：它只对某个 QQ 群/私聊生效，
+  // 混进全局配置会被「一次改动全群换模型」放大成事故。key 形如 group:xxx / private:xxx。
+  const MODELS_FILE = path.join(STATE_DIR, 'models.json');
+  let modelOverrides = null;
+  function loadModelOverrides() {
+    if (modelOverrides) return modelOverrides;
+    try {
+      const file = JSON.parse(fs.readFileSync(MODELS_FILE, 'utf8'));
+      modelOverrides = file && typeof file.overrides === 'object' && file.overrides ? file.overrides : {};
+    } catch {
+      modelOverrides = {};
+    }
+    return modelOverrides;
+  }
+
+  /** 当前会话实际生效的模型：本会话覆盖 > config.json 的 dsh 段。 */
+  function effectiveModelFor(key) {
+    const base = {
+      provider: String(cfg.dsh?.provider || 'deepseek-official'),
+      model: String(cfg.dsh?.model || 'deepseek-flash'),
+      reasoningEffort: String(cfg.dsh?.reasoningEffort || REASONING_EFFORT_DEFAULT)
+    };
+    const override = key ? loadModelOverrides()[key] : null;
+    if (!override || typeof override !== 'object') return base;
+    return {
+      provider: String(override.provider || base.provider),
+      model: String(override.model || base.model),
+      // 空字符串是合法值：表示「这个模型的强度维度不存在，别带 effort」。
+      reasoningEffort: override.reasoningEffort === '' ? '' : String(override.reasoningEffort || base.reasoningEffort)
+    };
+  }
+
+  function saveModelOverride(key, override) {
+    const map = loadModelOverrides();
+    if (override) map[key] = override;
+    else delete map[key];
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    atomicWriteJson(MODELS_FILE, { overrides: map });
+    // 已应用记录整体失效：ensureChatModel 会在下一条消息重新 selectModel。
+    modelSelectionEpoch += 1;
+  }
+
   // 返回 'applied' | 'not-found' | 'failed'。
   // 'not-found' 表示 DSH 侧会话已经不存在（DSH 重启、异常退出、归档竞态），
   // 本地映射已失效，调用方必须退役重建，否则每条消息都会对着一个不存在的会话重试。
-  async function ensureChatModel(sessionId) {
+  async function ensureChatModel(sessionId, key = '') {
     if (modelAppliedSessions.get(sessionId) === modelSelectionEpoch) return 'applied';
-    const provider = String(cfg.dsh?.provider || 'deepseek-official');
-    const model = String(cfg.dsh?.model || 'deepseek-flash');
-    const effort = String(cfg.dsh?.reasoningEffort || REASONING_EFFORT_DEFAULT);
+    // 按会话覆盖优先（/model 写 state/models.json）；传空 key（学习会话）就回落到全局配置。
+    const effective = effectiveModelFor(key);
+    const provider = effective.provider;
+    const model = effective.model;
+    const effort = effective.reasoningEffort;
     let lastError = null;
     // 两段式降级（P1，repo-auditor 提的「effort 不对就 100% 哑掉」）：
     //   第 1 段按配置带 reasoningEffort；
@@ -9827,6 +10039,64 @@ async function main() {
     return 'failed';
   }
 
+  // ── P2 提前压缩 ─────────────────────────────────────────────────────────
+  // 不自己写摘要算法：DSH 的 dsh-compaction 已经会按 tool-call 边界切分、生成摘要、
+  // 写回 checkpoint。桥接只负责「什么时候压」，走 commands/execute 执行 /compact。
+  const COMPACT_TIMEOUT_MS = 5 * 60 * 1000;
+  const lastCompactAt = new Map();
+  const compactInFlight = new Set();
+
+  /** DSH 的 /compact 失败文案是英文；折成一句中文，免得群里冒出英文原文。 */
+  function humanizeCompactText(text) {
+    if (!text) return '';
+    if (/active compaction|not idle|busy/i.test(text)) return '会话正忙（有任务在跑或已在压缩），等它结束再试。';
+    if (/cancel/i.test(text)) return '压缩被取消。';
+    if (/no compactable|nothing to compact/i.test(text)) return '当前会话没有可压缩的历史。';
+    return text;
+  }
+
+  /** 手动/自动压缩共用入口。返回 { ok, text }，text 是能直接发到 QQ 的人话。 */
+  async function compactSession(sessionId, key, { reason = '手动压缩' } = {}) {
+    if (!sessionId) return { ok: false, text: '当前会话还没有上下文，不需要压缩。' };
+    if (compactInFlight.has(sessionId)) return { ok: false, text: '正在压缩中，请稍候。' };
+    compactInFlight.add(sessionId);
+    try {
+      const res = unwrap(await withTimeout(
+        api.callUnary('commands/execute', { agentId: sessionId, line: '/compact', submittedAttachments: [] }),
+        COMPACT_TIMEOUT_MS, 'commands.execute(/compact)'
+      ), 'commands.execute');
+      if (!res) return { ok: false, text: '当前 DSH 没有注册 /compact 命令。' };
+      const text = humanizeCompactText(String(res?.result?.text ?? '').trim());
+      if (res?.result?.kind === 'success') {
+        lastCompactAt.set(sessionId, Date.now());
+        lastPromptTokens.delete(sessionId);
+        log(`已压缩会话上下文 ${key || sessionId}（${reason}）：${text || '完成'}`);
+        return { ok: true, text: text || '已压缩历史上下文。' };
+      }
+      log(`压缩会话上下文失败 ${key || sessionId}（${reason}）：${text || '未知原因'}`);
+      return { ok: false, text: text || '压缩失败（DSH 未返回原因）。' };
+    } catch (error) {
+      const msg = String(error?.message ?? error);
+      log(`压缩会话上下文出错 ${key || sessionId}（${reason}）：${msg}`);
+      return { ok: false, text: humanizeCompactText(`压缩失败：${msg.slice(0, 120)}`) };
+    } finally {
+      compactInFlight.delete(sessionId);
+    }
+  }
+
+  /** turn/end 之后：输入量越过阈值就提前压一次；失败退避一轮冷却，不许每轮都撞。 */
+  async function maybeAutoCompact(sessionId, key) {
+    if (!sessionId || !key) return; // 学习会话没有 key：不压
+    if (cfg.compact?.auto === false) return;
+    const trigger = Number(cfg.compact?.triggerTokens) > 0 ? Number(cfg.compact.triggerTokens) : 100000;
+    const cooldown = Number(cfg.compact?.cooldownMs) > 0 ? Number(cfg.compact.cooldownMs) : 600000;
+    const used = lastPromptTokens.get(sessionId) ?? 0;
+    if (used < trigger) return;
+    if (Date.now() - (lastCompactAt.get(sessionId) ?? 0) < cooldown) return;
+    const out = await compactSession(sessionId, key, { reason: `输入 ${used} tokens ≥ 阈值 ${trigger}` });
+    if (!out.ok) lastCompactAt.set(sessionId, Date.now());
+  }
+
   async function ensureSession(key) {
     const epoch = sessionEpoch;
     const policy = sessionPolicy(key);
@@ -9845,7 +10115,7 @@ async function main() {
       if (!isCurrentSession(key, existing)) {
         retireSession(key);
       } else {
-        const applied = await ensureChatModel(existing);
+        const applied = await ensureChatModel(existing, key);
         // DSH 侧会话已不存在（DSH 重启、异常退出、归档竞态）：本地映射已经失效，
         // 必须退役并重建，否则每条消息都会对着一个不存在的会话重试 selectModel。
         if (applied === 'not-found') {
@@ -9933,7 +10203,7 @@ async function main() {
       state.sessionPolicies[key] = policy;
       reverse.set(sessionId, key);
       saveState();
-      await ensureChatModel(sessionId);
+      await ensureChatModel(sessionId, key);
       if (epoch !== sessionEpoch || !isCurrentSession(key, sessionId)) {
         if (state.sessions[key] === sessionId) retireSession(key);
         throw new Error('会话创建期间已重置或权限已变化');
@@ -12279,8 +12549,14 @@ async function main() {
     const participationLine = participationText ? `${participationText}\n\n` : '';
     const antiAiLine = '【反AI味】你不是客服：不用有求必应，可以装傻、已读乱回、拒绝推荐；少用“一绝/真管用/保证/绝对”这类词。\n\n';
     const stickerCfg = cfg.socialV2?.sticker ?? {};
-    const stickerLine = stickerCfg.enabled !== false && stickerCfg.includeInPrompt !== false
+    const stickerSource = stickerCfg.enabled !== false && stickerCfg.includeInPrompt !== false
       ? `${buildStickerStrategyHint()}\n${buildStickerContext(stickerEntries, stickerCfg.promptMaxStickers ?? 8, key)}\n\n`
+      : '';
+    const stickerLine = stickerSource
+      ? promptBlocks.plan(key, 'sticker', stickerSource, {
+        sessionTag: String(state.sessions?.[key] ?? ''),
+        stub: '【表情包】策略和常用表情都和上次一样（需要具体列表或发图时用 qq_list_stickers / qq_send_sticker）。\n\n'
+      }).text
       : '';
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
     const proactiveLine = '【积极性】不要习惯性潜水：群里有你能接的话题就主动参与，偶尔插一句别人的话题也很正常；只有确实没话可说、对方已明确结束、或长时间没人说话时才潜水。\n\n';
@@ -12818,8 +13094,103 @@ async function main() {
   }
 
   // QQ 消息 → DSH prompt
+  // ── 断线补收（移植自 dsh-qq，只保留「空隙判定 + 拉历史 + 当聊天内容输入」） ──
+  // 三条硬规则：只补刚断不久的空隙、只当聊天内容、绝不执行命令/审批/确认码，也不唤醒。
+  function backfillTextOf(message) {
+    if (typeof message === 'string') return message.trim();
+    if (!Array.isArray(message)) return String(message ?? '').trim();
+    const parts = [];
+    for (const seg of message) {
+      if (!seg || typeof seg !== 'object') continue;
+      const d = seg.data ?? {};
+      if (seg.type === 'text') parts.push(String(d.text ?? ''));
+      else if (seg.type === 'at') parts.push(`@${d.qq ?? ''}`);
+      else if (seg.type === 'image') parts.push('[图片]');
+      else if (seg.type === 'face') parts.push('[表情]');
+      else if (seg.type === 'record') parts.push('[语音]');
+      else if (seg.type === 'video') parts.push('[视频]');
+      else if (seg.type === 'file') parts.push('[文件]');
+      else if (seg.type === 'forward') parts.push('[合并转发]');
+    }
+    return parts.join('').replace(/\s+/g, ' ').trim();
+  }
+
+  async function fetchHistoryFromSnowLuma(key, count) {
+    const [kind, id] = String(key).split(':');
+    const isGroup = kind === 'group';
+    const action = isGroup ? 'get_group_msg_history' : 'get_friend_msg_history';
+    const params = isGroup ? { group_id: Number(id), count } : { user_id: Number(id), count };
+    const httpUrl = String(cfg.snowluma?.httpUrl || 'http://127.0.0.1:2000').replace(/\/+$/, '');
+    const res = await fetch(`${httpUrl}/${action}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(cfg.snowluma?.accessToken ? { authorization: `Bearer ${cfg.snowluma.accessToken}` } : {})
+      },
+      body: JSON.stringify(params),
+      signal: AbortSignal.timeout(10000)
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body.status !== 'ok' || body.retcode !== 0) {
+      throw new Error(`OneBot ${action} 失败: ${body.wording || body.retcode || res.status}`);
+    }
+    const data = body.data;
+    if (Array.isArray(data)) return data;
+    return Array.isArray(data?.messages) ? data.messages : [];
+  }
+
+  async function backfillConversation(gap) {
+    const limit = Math.max(1, Math.min(100, Number(cfg.backfill?.count) || 30));
+    const list = await fetchHistoryFromSnowLuma(gap.key, limit);
+    const sinceMs = Number(gap.sinceMs) || 0;
+    let added = 0;
+    let lastSeq = '';
+    for (const msg of list) {
+      if (!msg || typeof msg !== 'object') continue;
+      const timeMs = Number(msg.time) > 0 ? Number(msg.time) * 1000 : 0;
+      // 只补「桥接没看到的那段时间」；边界上 ±2 秒的抖动容忍。
+      if (timeMs && timeMs < sinceMs - 2000) continue;
+      if (String(msg.user_id ?? '') === String(msg.self_id ?? '') || (selfUserId && String(msg.user_id ?? '') === selfUserId)) continue;
+      const textContent = backfillTextOf(msg.message ?? msg.raw_message);
+      if (!textContent) continue;
+      const messageId = String(msg.message_id ?? '');
+      // 实时链路可能已经把这条写进 recent 了：按 messageId 去重，别重复插一遍。
+      if (messageId) {
+        const st = getSocialV2State(gap.key);
+        if (st.recentMessages.some((m) => m && String(m.messageId ?? '') === messageId)) continue;
+      }
+      const sender = String(msg.sender?.card || msg.sender?.nickname || msg.user_id || '未知');
+      // 身份只认 SnowLuma 给的 user_id；补收也要带上，管理员消息不能降级成普通群友。
+      const ownerFlag = roleOf(msg.user_id) === 'owner';
+      appendRecentMessage(gap.key, sender, textContent, textContent, false, ownerFlag, [], messageId);
+      lastSeq = String(msg.message_seq ?? msg.message_id ?? '');
+      added += 1;
+    }
+    backfill.markBackfilled(gap.key, { untilMs: Date.now(), seq: lastSeq });
+    return added;
+  }
+
+  async function runBackfillAfterReconnect() {
+    if (cfg.backfill?.enabled === false) return;
+    let gaps = [];
+    try { gaps = backfill.pendingGaps(); } catch (error) { log(`断线补收：计算空隙失败 ${error?.message ?? error}`); return; }
+    if (!gaps.length) return;
+    for (const gap of gaps) {
+      try {
+        if (!isSessionAllowedInCurrentMode(gap.key)) continue;
+        const n = await backfillConversation(gap);
+        if (n > 0) log(`断线补收 ${gap.key}：补回 ${n} 条（空隙约 ${Math.round(gap.gapMs / 1000)} 秒；只当聊天内容，不执行命令/不唤醒）`);
+        else log(`断线补收 ${gap.key}：空隙 ${Math.round(gap.gapMs / 1000)} 秒，没有可补的消息`);
+      } catch (error) {
+        logThrottled(`断线补收失败 ${gap.key}`, 300_000, `断线补收 ${gap.key} 失败：${error?.message ?? error}`);
+      }
+    }
+  }
+
   async function handleIncoming(kind, id, event, cfg) {
     const key = convKey(kind, id);
+    // 断线补收的水位：每条上游消息都记一笔（内存），节流落盘。
+    try { backfill.markSeen(key, { seq: event?.message_seq, messageId: event?.message_id }); } catch {}
     if (!modeAllowed(key, kind, id, cfg, currentMode)) {
       // 限流：同一个未授权会话反复发消息时，日志只留一条 + 计数，别让它把 2000 行日志吃光。
       logThrottled(`未授权会话 ${key}`, 60_000, `忽略未授权会话 ${key}（当前模式 ${currentMode}，来自 ${event.user_id}）`);
@@ -13086,6 +13457,95 @@ async function main() {
           mcpTools: mcp?.count ?? null,
           logKB
         }));
+        return;
+      }
+      // /compact —— 提前压缩当前会话上下文。内部走 DSH 的 /compact（不自己写摘要算法），
+      // 因为 DSH 的压缩是按 tool-call 边界切的，自己拼摘要会破坏工具配对。
+      if (plainContent === '/compact' || plainContent === '/压缩') {
+        const sid = state.sessions[key];
+        if (!sid) {
+          await sendToQQ(key, '当前会话还没有上下文，不需要压缩。');
+        } else {
+          await sendToQQ(key, '正在压缩上下文，稍等…');
+          const out = await compactSession(sid, key, { reason: '管理员 /compact' });
+          await sendToQQ(key, out.ok ? `✅ ${out.text}` : `⚠️ ${out.text}`);
+        }
+        auditAdmin(event.user_id, role, '/compact');
+        return;
+      }
+      // /model —— 查看/切换「当前 QQ 会话」的模型与思考强度。
+      // 覆盖写 state/models.json，只影响这一个群/私聊；/model 默认 清除覆盖回落到 config.json。
+      // 注意：DSH 的 selectModel 同时会写全局新会话默认，所以切换是「全局副作用」，
+      // 这也是只给 owner 用、且回复里明确提示的原因。
+      if (plainContent === '/model' || plainContent === '/模型'
+          || plainContent.startsWith('/model ') || plainContent.startsWith('/模型 ')) {
+        const raw = plainContent.replace(/^\/(?:model|模型)\s*/, '').trim();
+        if (!raw) {
+          const eff = effectiveModelFor(key);
+          const override = loadModelOverrides()[key];
+          let catalogText = '';
+          try {
+            const catalog = unwrap(await withTimeout(fetchModelCatalog(), 3000, 'session/modelCatalog'), 'session/modelCatalog');
+            const lines = [];
+            for (const g of catalog?.groups ?? []) {
+              for (const m of g?.models ?? []) {
+                const efforts = (m?.reasoning?.efforts ?? []).map((e) => String(e?.id ?? '')).filter(Boolean).join('/');
+                lines.push(`${g.id}/${m.id}${m.name ? `（${m.name}）` : ''}${efforts ? ` 强度:${efforts}` : ''}`);
+              }
+            }
+            if (lines.length) catalogText = `可选模型：\n${lines.slice(0, 12).join('\n')}`;
+          } catch (error) {
+            catalogText = `（读取模型目录失败：${String(error?.message ?? error).slice(0, 60)}）`;
+          }
+          await sendToQQ(key, [
+            `当前会话：${eff.provider}/${eff.model}（强度 ${eff.reasoningEffort || '默认'}）`,
+            override ? '来源：本会话覆盖（/model 默认 可清除）' : '来源：config.json 的 dsh 段',
+            '用法：/model <模型id> [强度] 切换本会话；/model 默认 恢复默认',
+            catalogText
+          ].filter(Boolean).join('\n'));
+          return;
+        }
+        const [wantModel, wantEffort = ''] = raw.split(/\s+/);
+        if (/^(默认|default|clear|清空|reset)$/i.test(wantModel)) {
+          saveModelOverride(key, null);
+          const back = effectiveModelFor(key);
+          await sendToQQ(key, `已清除本会话模型覆盖，回到默认：${back.provider}/${back.model}（下一条消息生效）。`);
+          auditAdmin(event.user_id, role, '/model 默认');
+          return;
+        }
+        let found = null;
+        try {
+          const catalog = unwrap(await withTimeout(fetchModelCatalog(), 3000, 'session/modelCatalog'), 'session/modelCatalog');
+          for (const g of catalog?.groups ?? []) {
+            for (const m of g?.models ?? []) {
+              if (String(m?.id) === wantModel) {
+                found = {
+                  provider: String(g.id),
+                  model: String(m.id),
+                  efforts: (m?.reasoning?.efforts ?? []).map((e) => String(e?.id ?? '')).filter(Boolean)
+                };
+              }
+            }
+          }
+        } catch (error) {
+          await sendToQQ(key, `读取模型目录失败，未切换：${String(error?.message ?? error).slice(0, 80)}`);
+          return;
+        }
+        if (!found) {
+          await sendToQQ(key, `模型「${wantModel}」不在 DSH 目录里，未切换。先发 /model 看可选列表。`);
+          return;
+        }
+        if (wantEffort && found.efforts.length && !found.efforts.includes(wantEffort)) {
+          await sendToQQ(key, `强度「${wantEffort}」不可用；${found.model} 支持：${found.efforts.join('/')}`);
+          return;
+        }
+        const override = { provider: found.provider, model: found.model };
+        if (wantEffort) override.reasoningEffort = wantEffort;
+        // 该模型没有强度维度时显式写空串：effectiveModelFor 会跳过强度，不发无效字段。
+        else if (!found.efforts.length) override.reasoningEffort = '';
+        saveModelOverride(key, override);
+        await sendToQQ(key, `已切换本会话模型：${found.provider}/${found.model}${wantEffort ? `（强度 ${wantEffort}）` : ''}，下一条消息生效。`);
+        auditAdmin(event.user_id, role, `/model ${wantModel}`);
         return;
       }
       if (plainContent === '/role' || plainContent.startsWith('/role ')) {
@@ -13827,6 +14287,8 @@ async function main() {
             // collector 生命周期见 trackTurnEvent()：只为 turn/start 建、空壳 turn/end 即清。
             const { ended } = trackTurnEvent(frame.sessionId, frame.event);
             if (ended) {
+              // P2 提前压缩：按本轮实测输入量决定是否主动压一次（fire-and-forget，不阻塞回复）。
+              maybeAutoCompact(frame.sessionId, key).catch((error) => log(`提前压缩异常：${error?.message ?? error}`));
               // reserved2 无行动兜底：普通唤醒回合若既没发消息、也没 mark_read / set_wake_config，
               // 则累计 noActionCount；达到阈值后自动重置 WakeConfig，避免 AI 卡死。
               const silentQueueNow = social.silentTurns.get(frame.sessionId) ?? [];
@@ -14286,6 +14748,8 @@ async function main() {
     const connectedUrl = bot.url ?? cfg.snowluma.wsUrl;
     snowlumaHealth.connected = true;
     log(`SnowLuma 已连接：${connectedUrl}`);
+    // 重连后先看看断开期间漏了多少消息；补收是后台异步的，不阻塞连接。
+    void runBackfillAfterReconnect();
     // 「已连接」只说明与 SnowLuma 的 WebSocket 通了，**不说明 QQ 侧收得到消息** ——
     // 这个区别见 startSnowlumaWatch 的说明。这里顺手把上游健康快照刷一次。
     void pollSnowlumaStatus();
@@ -14461,6 +14925,16 @@ async function main() {
   });
   // 启动横幅：把「这份日志属于哪次启动」写进日志本身。
   // 没有横幅时，一份 bridge.log 只能靠时间戳猜是怎么起的（哪个模式、哪个 DSH、哪个端口）。
+  // 控制台「关停机器人」留下的标记：本次能启动就说明用户重新开了，删掉它，
+  // supervisor 下一轮巡检才会恢复守护（否则它会一直当成「用户要停机」）。
+  try {
+    if (fs.existsSync(STOP_MARKER_FILE)) {
+      fs.rmSync(STOP_MARKER_FILE, { force: true });
+      log('已清除控制台「关停」标记，守护进程将恢复守护桥接');
+    }
+  } catch (error) {
+    log(`清除「关停」标记失败：${error?.message ?? error}`);
+  }
   const pkgVersion = (() => {
     try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version ?? '?'; } catch { return '?'; }
   })();

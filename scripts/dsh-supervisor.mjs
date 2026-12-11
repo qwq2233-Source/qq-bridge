@@ -50,6 +50,29 @@ const ROOT = path.resolve(HERE, '..');
 const STATE_DIR = path.join(ROOT, 'state');
 const LOG_PATH = path.join(STATE_DIR, 'supervisor.log');
 const LOCK_PATH = path.join(STATE_DIR, 'supervisor.lock');
+// 控制台「关停机器人」写入的标记（qq-bridge/src/bridge.js 的 POST /api/shutdown）。
+// 存在且属于本次开机 → 不拉起桥接；属于上一次开机 → 视为残留并删除
+//（否则某天关过一次，以后每次开机都不会再自愈）。
+const STOP_MARKER_PATH = path.join(STATE_DIR, 'manual-stop.json');
+
+function bridgeManuallyStopped() {
+  let raw;
+  try {
+    raw = fs.readFileSync(STOP_MARKER_PATH, 'utf8');
+  } catch {
+    return false;
+  }
+  let info = null;
+  try { info = JSON.parse(raw); } catch { info = null; }
+  const bootAt = Date.now() - os.uptime() * 1000;
+  const markerBoot = Number(info?.bootAt);
+  if (!Number.isFinite(markerBoot) || Math.abs(markerBoot - bootAt) > 5 * 60 * 1000) {
+    try { fs.rmSync(STOP_MARKER_PATH, { force: true }); } catch {}
+    log('清除上一次开机遗留的「关停机器人」标记（桥接恢复自动守护）');
+    return false;
+  }
+  return true;
+}
 // 守护拉起的实例用独立日志名：人工启动写 dsh-3082.out/.err，混在同一个 append 文件里
 // 会把上一次失败的报错误认成这一次的（2026-11-22 排查时就被误导过一次）。
 const DSH_LOG_OUT = path.join(ROOT, '..', 'dsh-qq-logs', 'dsh-3082.out');
@@ -229,7 +252,9 @@ function makeTarget(name, port, spawnFn) {
     // 刚拉起时给它 45s 启动时间（DSH 从 spawn 到监听端口大约 10-20s）。
     // 没有这个宽限，连续失败计数会在启动中继续累加，于是重复拉起（实测过一次）。
     graceUntil: 0,
-    wasAlive: null
+    wasAlive: null,
+    // 控制台「关停机器人」导致的本轮跳过：只为避免每秒刷同一条日志。
+    manualStopped: false
   };
 }
 
@@ -246,6 +271,20 @@ function restartBudgetOk(target) {
 
 async function tick({ once = false } = {}) {
   for (const target of targets) {
+    // 桥接：控制台点了「关停机器人」就整轮跳过（不算探测失败、不消耗重启预算）。
+    if (target.name === '桥接' && bridgeManuallyStopped()) {
+      if (!target.manualStopped) {
+        log(`检测到「关停机器人」标记：不再拉起${target.name} ${target.port}；要恢复请双击 start-all.cmd / start-supervisor.cmd`);
+      }
+      target.manualStopped = true;
+      target.failures = 0;
+      target.wasAlive = null;
+      continue;
+    }
+    if (target.name === '桥接' && target.manualStopped) {
+      target.manualStopped = false;
+      log('「关停机器人」标记已清除，恢复守护桥接');
+    }
     const result = await probeHttp(target.port);
     if (result.alive) {
       if (target.wasAlive === false) {

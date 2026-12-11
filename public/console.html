@@ -2562,10 +2562,14 @@ button:active:not(:disabled) {
         <span class="meta" id="restartMsg"></span>
       </div>
       <div class="row" style="margin-top:10px">
+        <button id="shutdownBtn" class="danger">关停机器人</button>
+        <span class="meta" id="shutdownMsg"></span>
+      </div>
+      <div class="row" style="margin-top:10px">
         <button id="clearWsBtn" class="danger">清空 QQ 聊天工作区</button>
         <span class="meta" id="clearWsMsg"></span>
       </div>
-      <div class="meta">由守护窗口启动时，重启后 5 秒自动恢复；清空工作区会归档全部 QQ 会话并清空活动日志。</div>
+      <div class="meta">由守护窗口启动时，重启后 5 秒自动恢复；「关停机器人」会让桥接退出且守护窗口不再拉起（要恢复：双击 start-all.cmd 或 start-supervisor.cmd）；清空工作区会归档全部 QQ 会话并清空活动日志。</div>
     </section>
 <section id="section-notify" data-page="operations" class="card span-all">
       <h2>后台控制端引导</h2>
@@ -3321,6 +3325,13 @@ document.getElementById('restartBtn').addEventListener('click', async () => {
   if (!confirm('确定重启桥接？')) return;
   const r = await api('/api/restart', 'POST', {});
   document.getElementById('restartMsg').textContent = r.message || '正在重启…';
+});
+document.getElementById('shutdownBtn').addEventListener('click', async () => {
+  if (!confirm('确定关停整个机器人？\n\n桥接进程会退出，守护窗口不会自动拉起（控制台页面随后会失联）。\n要重新启动：双击 start-all.cmd 或 start-supervisor.cmd。')) return;
+  const r = await api('/api/shutdown', 'POST', {});
+  const msg = document.getElementById('shutdownMsg');
+  msg.textContent = r.ok ? '✅ 已停机，可以关闭此页面。' : ('❌ ' + (r.error || '失败'));
+  msg.className = r.ok ? 'meta ok' : 'meta err';
 });
 document.getElementById('clearWsBtn').addEventListener('click', async () => {
   if (!confirm('确定清空整个「QQ 聊天」工作区？\n将归档全部 QQ 会话、清除所有上下文映射、清空活动日志。\n此操作不可撤销。')) return;
