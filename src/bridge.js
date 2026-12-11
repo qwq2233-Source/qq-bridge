@@ -44,6 +44,9 @@ import { hashAdminToken, describeAdminTokens, issueAdminToken, revokeAdminTokens
 // TTS（文字转语音）：合成逻辑全在 src/tts/，桥接只负责「谁在什么时候让谁说」。
 import { synthesize as ttsSynthesize, prepareText as ttsPrepareText, normalizeLocale as ttsNormalizeLocale, resolveVoice as ttsResolveVoice, listVoices as ttsListVoices, LOCALE_VOICES, TtsError } from './tts/index.js';
 import { createTokenLedger } from './token-ledger.js';
+import { checkpointMemoryDbs } from './wal-checkpoint.js';
+// 入站语音理解：把群里的语音消息转成文字喂给模型（QQ 侧转写优先，本地 Whisper 兜底）。
+import { transcribeInboundRecord, INBOUND_DEFAULTS } from './voice-inbound.js';
 // 提示块指纹化：黑话表/表情策略没变化时只发一行「和上次一样」（移植自 dsh-qq，MIT）。
 import { createPromptBlocks } from './prompt-blocks.js';
 // 断线补收：重连后把 WS 断开期间漏掉的群消息当聊天内容补进摘要（同样移植自 dsh-qq）。
@@ -1150,7 +1153,13 @@ function loadConfig() {
     loudness: 'normal',
     ffmpegPath: '',
     autoReadback: true,
-    ...(cfg.socialV2?.voice ?? {})
+    ...(cfg.socialV2?.voice ?? {}),
+    // 入站语音理解（别人发来的语音 → 文字）：默认关闭，开了才走转写。
+    // enabled=false 时上游行为完全不变，语音消息仍是 [语音] 占位符。
+    inbound: {
+      ...INBOUND_DEFAULTS,
+      ...(cfg.socialV2?.voice?.inbound ?? {})
+    }
   };
 
   // socialV2.sticker.collect 也需要深度合并，避免旧配置缺失 collect 子项时丢默认值。
@@ -1262,6 +1271,13 @@ function loadConfig() {
     keep: 7,
     dir: path.resolve(ROOT, '..', 'backups'),
     ...(file.backup ?? {})
+  };
+  // 记忆库 WAL 维护（2026-12-12）：meow-memory 的 memory.db 是 WAL 模式，桥接常驻时
+  // -wal 不会自动回收；定时 TRUNCATE checkpoint 把它并回主库，备份才小且一致。
+  cfg.checkpoint = {
+    enabled: true,
+    intervalMin: 60,
+    ...(file.checkpoint ?? {})
   };
   roleInjectMaxChars = applyRoleInjectLimit(cfg.role.maxInjectChars);
   if (roleInjectMaxChars !== cfg.role.maxInjectChars) {
@@ -2420,6 +2436,30 @@ async function main() {
     } catch (error) {
       log(`[voice] 发送后回读校验失败（不影响已发送）：${error?.message ?? error}`);
       return null;
+    }
+  }
+
+  /**
+   * 入站语音转写：QQ 语音消息本来只剩一个 "[语音]" 占位符，模型既听不到也看不到。
+   * 先走网关的 QQ 侧转写（免费、即时），拿不到再退本地 Whisper（慢、但离线可用）。
+   * 任何失败都只返回空串，绝不让一条语音把整轮对话卡住。
+   */
+  async function transcribeInboundVoice(segments, messageRef) {
+    const inbound = cfg.socialV2?.voice?.inbound;
+    if (!inbound || inbound.enabled !== true) return '';
+    if (!Array.isArray(segments) || !segments.some((seg) => seg?.type === 'record')) return '';
+    try {
+      const result = await transcribeInboundRecord({
+        segments,
+        messageRef,
+        gateway: cfg.snowluma,
+        settings: { ...inbound },
+        log: (message) => log(message)
+      });
+      return result?.text ? String(result.text) : '';
+    } catch (error) {
+      log('[asr] 入站语音转写异常：' + (error?.message ?? error));
+      return '';
     }
   }
 
@@ -10071,6 +10111,28 @@ async function main() {
     log(`运维告警已启用：连续 ${cfg.alerts?.failAlertAfter ?? 2} 轮失败私聊 owner · DSH 离线 ${Math.round((cfg.alerts?.dshDownAlertMs ?? 600000) / 60000)} 分钟告警 · 日报 ${cfg.alerts?.digestAt ?? '09:00'}`);
     log(`每日备份：${cfg.backup?.at ?? '04:00'} → ${cfg.backup?.dir}（保留 ${cfg.backup?.keep ?? 7} 份）`);
   }
+  let walCheckpointStarted = false;
+  // 记忆库 WAL 维护：meow-memory 的 memory.db 在桥接常驻期间 -wal 只涨不落，
+  // 定时 TRUNCATE checkpoint 一次（拿不到锁自动退 PASSIVE，下次再试）。
+  function startWalCheckpoint() {
+    if (walCheckpointStarted) return;
+    walCheckpointStarted = true;
+    const cfgC = cfg.checkpoint;
+    if (!cfgC || cfgC.enabled !== true) return;
+    const intervalMs = Math.max(5, Number(cfgC.intervalMin) || 60) * 60_000;
+    const tick = () => {
+      checkpointMemoryDbs({ roots: [STATE_DIR], log })
+        .then((result) => {
+          if (!result.dbs.length || result.bytesBefore <= 0) return;
+          const skipped = result.skipped ? `，${result.skipped} 个正忙跳过` : '';
+          log(`[checkpoint] 记忆库 WAL ${formatBytes(result.bytesBefore)} → ${formatBytes(result.bytesAfter)}（${result.checked} 个已截断${skipped}）`);
+        })
+        .catch((error) => log(`[checkpoint] 记忆库 WAL 维护异常：${String(error?.message ?? error).slice(0, 200)}`));
+    };
+    setTimeout(tick, 120_000).unref?.();
+    setInterval(tick, intervalMs).unref();
+    log(`记忆库 WAL 维护：每 ${Math.round(intervalMs / 60000)} 分钟做一次 TRUNCATE checkpoint`);
+  }
   async function reportTurnFailure(key, kind, error, notify = true) {
     if (kind === 'error') {
       const detail = redactSensitiveText(redactKnownTokensOnly(String(error?.message ?? error ?? '未知错误'))).slice(0, 500);
@@ -13444,7 +13506,7 @@ async function main() {
     const resolveReply = (messageId) => resolveReplyInfo(kind, id, messageId, event.self_id);
     // textContent 带引用对象信息，供 DSH 判断“这句话在对谁说”；
     // plainContent 只保留当前消息自己的文字，用于命令/指向性判断，避免被引用原文干扰。
-    const textContent = await segmentsToText(event.message ?? [], { resolveAtName, resolveReply });
+    let textContent = await segmentsToText(event.message ?? [], { resolveAtName, resolveReply });
     // 群里发管理命令通常写成「@机器人 /recall」——segmentsToText 会把 at 段渲染成
     // "@昵称" 拼在最前面，那样 plainContent 就不再以 '/' 开头，命令块永远匹配不到。
     // 这里统一剥掉开头的 @提及（可带空白），让 @机器人 /xxx 与 /xxx 等价。
@@ -13452,6 +13514,12 @@ async function main() {
     const plainContent = String(rawPlain ?? '').replace(/^(?:@\S+\s*)+(?=\/)/, '').trim();
     const mediaList = extractMediaFromSegments(event.message ?? []);
     const messageRef = String(event.message_id ?? event.msg_id ?? event.message_seq ?? '');
+    // 入站语音：把 "[语音]" 占位符换成真正说出来的话（拿不到就保持原样）。
+    // plainContent 不动：语音里的字不能触发管理员命令，但也不能让整条消息被判为空。
+    if (String(textContent).includes('[语音]')) {
+      const voiceText = await transcribeInboundVoice(event.message ?? [], messageRef);
+      if (voiceText) textContent = String(textContent).replace('[语音]', '[语音：' + voiceText + ']');
+    }
     const seqRef = event.message_seq != null ? String(event.message_seq) : '';
     const refsToStore = [...new Set([messageRef, seqRef].filter(Boolean))];
     if (refsToStore.length > 0 && mediaList.length > 0) {
@@ -15187,6 +15255,7 @@ async function main() {
   }
   startDshWatch();
   startOwnerAlerts();
+  startWalCheckpoint();
   startSnowlumaWatch();
   startConsoleServer();
 

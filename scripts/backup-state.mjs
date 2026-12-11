@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { checkpointMemoryDbs } from '../src/wal-checkpoint.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 // 与桥接一致：state 可能已被 paths.stateDir 搬到 OneDrive 之外（A2）。
@@ -60,6 +61,14 @@ function stamp() {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
 }
 
+// 打包前先 checkpoint 记忆库的 WAL：既让备份体积小，也避免 .db 与 -wal 落在
+// 不同时刻（备份要的是「同一时刻的一致快照」）。失败不阻塞备份。
+try {
+  const wal = await checkpointMemoryDbs({ roots: [stateDir], log: (...a) => say(...a) });
+  if (wal.bytesBefore > 0) say(`记忆库 WAL：${(wal.bytesBefore / 1024).toFixed(1)} KB → ${(wal.bytesAfter / 1024).toFixed(1)} KB`);
+} catch (error) {
+  say(`记忆库 WAL checkpoint 跳过：${error?.message ?? error}`);
+}
 addPath(path.join(ROOT, 'config.json'), 'config.json');
 addPath(path.join(ROOT, 'roles'), 'roles');
 addPath(stateDir, 'state');
