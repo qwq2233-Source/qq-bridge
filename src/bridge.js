@@ -81,7 +81,18 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const STATE_DIR = path.join(ROOT, 'state');
+// 状态目录（2026-12-12 A2）：默认 <repo>/state，可用 config.json 的 paths.stateDir 指到
+// OneDrive 之外（state 里有 SQLite 热库 memory.db，OneDrive 同步会锁文件、拉长 WAL）。
+const CONFIG_FILE = path.join(ROOT, 'config.json');
+function resolveStateDir() {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    const raw = cfg && cfg.paths && cfg.paths.stateDir;
+    if (typeof raw === 'string' && raw.trim()) return path.resolve(ROOT, raw.trim());
+  } catch {}
+  return path.join(ROOT, 'state');
+}
+const STATE_DIR = resolveStateDir();
 const STATE_FILE = path.join(STATE_DIR, 'sessions.json');
 const ROLE_STATE_FILE = path.join(STATE_DIR, 'current-role.json');
 const SLANG_FILE = path.join(STATE_DIR, 'slang.json');

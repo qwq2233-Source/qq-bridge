@@ -47,7 +47,18 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
-const STATE_DIR = path.join(ROOT, 'state');
+// 状态目录与桥接一致：读 config.json 的 paths.stateDir（缺省 <repo>/state），
+// 否则 A2 搬迁后 supervisor 会把锁/日志/停机标记写在旧路径，与桥接互相看不见。
+const CONFIG_FILE = path.join(ROOT, 'config.json');
+function resolveStateDir() {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    const raw = cfg && cfg.paths && cfg.paths.stateDir;
+    if (typeof raw === 'string' && raw.trim()) return path.resolve(ROOT, raw.trim());
+  } catch {}
+  return path.join(ROOT, 'state');
+}
+const STATE_DIR = resolveStateDir();
 const LOG_PATH = path.join(STATE_DIR, 'supervisor.log');
 const LOCK_PATH = path.join(STATE_DIR, 'supervisor.lock');
 // 控制台「关停机器人」写入的标记（qq-bridge/src/bridge.js 的 POST /api/shutdown）。
