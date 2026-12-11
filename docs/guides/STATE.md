@@ -5,12 +5,12 @@
 ## 现在的布局
 
 ```
-C:\Users\sbsb1\OneDrive\Desktop\DshBot\qq-bridge\state\         ← 仍在 OneDrive（小文件、低频）
+C:\Users\<name>\OneDrive\Desktop\DshBot\qq-bridge\state\         ← 仍在 OneDrive（小文件、低频）
 ├── bridge.log / bridge.log.1 / bridge-run.log                  ← 日志（追加写）
 ├── social-v2.json / slang.json / stickers.json / feedback.json ← 群聊与表情状态
 ├── media-cache\  files\  tts\                                  ← 媒体与语音缓存
 ├── agent-presets 相关、admin-*.json、supervisor.log、mcp-tools.json …
-├── agents\        → [Junction] C:\Users\sbsb1\AppData\Local\DshBot\agents
+├── agents\        → [Junction] C:\Users\<name>\AppData\Local\DshBot\agents
 └── slang-agent\   （仍在 OneDrive —— 迁移时被进程占用，待下次）
 ```
 

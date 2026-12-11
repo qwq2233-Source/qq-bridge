@@ -292,11 +292,23 @@ for (const rel of files) {
  */
 function isNoise(value, rule) {
   if (rule.requireNonHex && /^[0-9a-f]+$/i.test(value)) return true;
+  // 占位符号（123456789 / 987654321 / 111111111 这类连续或同数字）不是真实数据；不打掉会让所有文档示例都报错。
+  if (/^[0-9]+$/.test(value)) {
+    const d = value.split('').map(Number);
+    const same = d.every((n) => n === d[0]);
+    const up = d.every((n, i) => i === 0 || n === (d[i - 1] + 1) % 10);
+    const down = d.every((n, i) => i === 0 || n === (d[i - 1] + 9) % 10);
+    if (same || up || down) return true;
+  }
+  // 双连字符是 HuggingFace 模型缓存目录的命名约定（models--Systran--faster-whisper-small），
+  // 凭据不会长成这个形状；不打掉这条噪声，scripts/asr.py 每次提交都会误报。
+  if (/^[A-Za-z0-9._-]+$/.test(value) && value.includes('--')) return true;
   // 全大写的标识符/常量/文档编号：`PLAYWRIGHT_MODULE`、`AUDIT_2026-10-18_MEDIA_AND_WATERMARK`
   // 都会被高熵规则命中，但它们不可能是凭据（凭据是大小写+数字混合）。
-  if (/^[A-Z0-9_-]+$/.test(value)) return true;
-  if (/^[a-z0-9._-]+$/.test(value)) return true;                     // 文件名/包名/路径片段
-  if (/^[A-Za-z0-9]+$/.test(value) && !(/[a-z]/.test(value) && /[A-Z]/.test(value) && /[0-9]/.test(value))) return true;
+  if (/^[A-Z0-9_-]+$/.test(value) && /[A-Z]/.test(value)) return true;
+  // 纯数字不能当「文件名噪音」放过：QQ 号/群号规则命中的正是这种东西。
+  if (/^[a-z0-9._-]+$/.test(value) && !/^[0-9]+$/.test(value)) return true; // 文件名/包名/路径片段
+  if (/^[A-Za-z0-9]+$/.test(value) && !/^[0-9]+$/.test(value) && !(/[a-z]/.test(value) && /[A-Z]/.test(value) && /[0-9]/.test(value))) return true;
   return false;
 }
 

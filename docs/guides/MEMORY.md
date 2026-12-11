@@ -1,6 +1,6 @@
 # QQ 机器人的记忆（meow-memory）
 
-机器人「记住人和事」不是桥接实现的，而是把 DSH 侧的 [meow-memory](https://github.com/Phant0Meow/dsh-meow-memory) 插件装进了 **QQ 机器人自己的 DSH 实例**（`DSH_HOME=C:\Users\sbsb1\.dsh-qq`，profile `web`，端口 3082）。
+机器人「记住人和事」不是桥接实现的，而是把 DSH 侧的 [meow-memory](https://github.com/Phant0Meow/dsh-meow-memory) 插件装进了 **QQ 机器人自己的 DSH 实例**（`DSH_HOME=C:\Users\<name>\.dsh-qq`，profile `web`，端口 3082）。
 
 > 一句话：桥接负责「收发」，记忆负责「记得」；两者通过同一个工作区（`qq-bridge\state\agents`）共享记忆库。
 
@@ -17,15 +17,15 @@
 安装命令（profile 用的是 pnpm 的 `link:` 协议，**npm 会报 `EUNSUPPORTEDPROTOCOL`**）：
 
 ```powershell
-cd C:\Users\sbsb1\.dsh-qq\profiles\web
+cd C:\Users\<name>\.dsh-qq\profiles\web
 pnpm add meow-memory@0.32.6
 ```
 
 `--dump-config` 里能看到 `# == meow-memory, patched by …\cordis.patch.yml` 就说明挂上了：
 
 ```powershell
-$env:DSH_HOME='C:\Users\sbsb1\.dsh-qq'
-node C:\Users\sbsb1\DshNew\node_modules\@deepseek-ai\dsh\lib\bin.js --profile web --dump-config | Select-String -Pattern 'meow' -Context 1,6
+$env:DSH_HOME='C:\Users\<name>\.dsh-qq'
+node C:\Users\<name>\DshNew\node_modules\@deepseek-ai\dsh\lib\bin.js --profile web --dump-config | Select-String -Pattern 'meow' -Context 1,6
 ```
 
 ## 2. 为什么改守卫
@@ -47,7 +47,7 @@ node C:\Users\sbsb1\DshNew\node_modules\@deepseek-ai\dsh\lib\bin.js --profile we
 | `<工作区>\.dsh-meow\memory.db` | **真正的记忆库**（SQLite + `-wal`/`-shm`）；QQ 侧工作区 = `qq-bridge\state\agents` |
 | `<工作区>\.dsh-meow\sessions\*.json` | 每个会话的注入/反思账本 |
 | `<工作区>\.dsh-meow\dream-debug.log` | 反思轮调试日志 |
-| `C:\Users\sbsb1\.dsh-meow\` | 插件**实例级**目录：`window-index.json`、`perf.log`、`trusted-workspaces\`、`settings-diag.log` |
+| `C:\Users\<name>\.dsh-meow\` | 插件**实例级**目录：`window-index.json`、`perf.log`、`trusted-workspaces\`、`settings-diag.log` |
 
 - `state/` 已在 `.gitignore` 里，记忆库不会被提交、也不会被备份脚本误打包（备份跑到 `qq-bridge` 时只收 `src/scripts/public/config.json/package.json`）。
 - QQ 侧所有群**共用这一个工作区** ⇒ 也共用同一个记忆库。群里聊到的偏好可能被带到另一个群的回答里，这是当前架构的已知特性（不是 bug）。
@@ -69,8 +69,8 @@ node C:\Users\sbsb1\DshNew\node_modules\@deepseek-ai\dsh\lib\bin.js --profile we
 ## 5. 验证
 
 ```powershell
-Set-Location C:\Users\sbsb1\OneDrive\Desktop\DshBot\qq-bridge
-$env:DSH_HOME='C:\Users\sbsb1\.dsh-qq'; $env:DSH_BASE_URL='http://127.0.0.1:3082'
+Set-Location C:\Users\<name>\OneDrive\Desktop\DshBot\qq-bridge
+$env:DSH_HOME='C:\Users\<name>\.dsh-qq'; $env:DSH_BASE_URL='http://127.0.0.1:3082'
 node scripts/probe-memory.mjs qq-chat-v2
 ```
 
