@@ -355,6 +355,7 @@ const TOOL_CONFIG_FLAGS = {
   qq_get_prompt: 'getPrompt',
   qq_get_unread_messages: 'getUnread',
   qq_get_recent_messages: 'getRecent',
+  qq_search_history: 'searchHistory',
   qq_social_state: 'socialState',
   qq_mark_read: 'markRead',
   qq_set_wake_config: 'setWakeConfig',
@@ -744,6 +745,31 @@ server.tool(
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
       return { content: [{ type: 'text', text: `获取最近消息失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_search_history',
+  '搜本群（或指定白名单群）最近 N 天的历史消息，只返回「时间 + 昵称 + 片段」。有人问“上周谁说过 X”“那个链接发我一下”时用；返回的是片段，别把整段原文复述出来。',
+  {
+    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号（群会话只能搜本群）'),
+    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    keyword: z.string().describe('关键词，中文 2~4 字或英文单词效果最好；多个词用空格分隔（按 AND 匹配）'),
+    group: z.string().optional().describe('私聊时指定要搜的群号（必须在白名单内）；群会话忽略此项'),
+    days: z.number().optional().describe('回溯天数，默认 30，最大 365'),
+    limit: z.number().optional().describe('最多返回条数，默认 10，最大 20')
+  },
+  async ({ key, token, keyword, group, days, limit }) => {
+    try {
+      const qs = new URLSearchParams({ key, keyword });
+      if (group) qs.set('group', group);
+      if (days) qs.set('days', String(days));
+      if (limit) qs.set('limit', String(limit));
+      const data = await agentApi(`/api/socialV2/history-search?${qs}`, { headers: { 'x-agent-token': token } });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `搜索历史消息失败：${error?.message ?? error}` }], isError: true };
     }
   }
 );

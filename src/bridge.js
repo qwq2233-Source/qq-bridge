@@ -51,6 +51,8 @@ import { transcribeInboundRecord, INBOUND_DEFAULTS } from './voice-inbound.js';
 import { createPromptBlocks } from './prompt-blocks.js';
 // 断线补收：重连后把 WS 断开期间漏掉的群消息当聊天内容补进摘要（同样移植自 dsh-qq）。
 import { createBackfill } from './backfill.js';
+// C1 群聊检索：白名单群最近 N 天消息落本地 SQLite FTS5，供 qq_search_history 检索片段。
+import { openHistoryDb, searchHistory, historyStats, HISTORY_DEFAULTS } from './history-index.js';
 // 视频理解：抽帧拼联系表 + 音轨转写，全部在 src/video-digest.js（复用 video-watch skill）。
 import { digestVideo, probeVideo, makeVideoWorkDir, cleanupVideoWorkDir, VIDEO_DEFAULTS } from './video-digest.js';
 import {
@@ -1128,6 +1130,7 @@ function loadConfig() {
     stickerNote: true,
     collectSticker: true,
     getSelfImage: true,
+    searchHistory: true,
     sendVoice: false,
     ...(cfg.socialV2.tools ?? {})
   };
@@ -1253,6 +1256,12 @@ function loadConfig() {
     enabled: false,
     groups: false,
     ...(file.queueHint ?? {})
+  };
+  // C1 群聊检索：最近 days 天的群消息落 state/<dbFile>，供 AI 用关键词搜旧消息（只回片段）。
+  // 默认开启（只索引 config.json allow.groups 里的群，数据不出本机）。
+  cfg.historyIndex = {
+    ...HISTORY_DEFAULTS,
+    ...(file.historyIndex ?? {})
   };
   // 运维告警（P0）：出事时私聊 owner，群里永不出现。failAlertAfter=连续几轮失败就告警，
   // dshDownAlertMs=DSH 离线多久告警，digestAt=每日简报时刻（本地时间）。
@@ -5782,7 +5791,7 @@ async function main() {
             merged.autoReplyCheckMs = Number.isFinite(n) ? Math.max(1000, Math.round(n)) : (current.autoReplyCheckMs ?? 30000);
           }
           // tools：只接受布尔开关
-          const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'sendVoice'];
+          const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'searchHistory', 'sendVoice'];
           if (body.tools && typeof body.tools === 'object') {
             merged.tools = { ...(current.tools ?? {}), ...body.tools };
             for (const k of toolFlags) {
@@ -6004,6 +6013,45 @@ async function main() {
           });
           return;
         }
+        // C1 群聊检索：GET /api/socialV2/history-search?key=&keyword=&group=&days=&limit=
+        if (req.method === 'GET' && url.pathname === '/api/socialV2/history-search') {
+          const key = String(url.searchParams.get('key') ?? '').trim();
+          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
+          if (req.headers['x-agent-token'] && !v2ToolEnabled('searchHistory')) { sendJson({ ok: false, error: '工具未启用：qq_search_history' }, 403); return; }
+          const hc = cfg.historyIndex ?? HISTORY_DEFAULTS;
+          if (hc.enabled !== true) { sendJson({ ok: false, error: '群聊检索未启用（config.json historyIndex.enabled）' }, 503); return; }
+          const keyword = String(url.searchParams.get('keyword') ?? url.searchParams.get('q') ?? '').trim();
+          if (!keyword) { sendJson({ ok: false, error: 'keyword 不能为空' }, 400); return; }
+          const clampInt = (value, lo, hi, dflt) => {
+            const n = Number(value);
+            return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : dflt;
+          };
+          const days = clampInt(url.searchParams.get('days') ?? hc.days, 1, 365, hc.days ?? 30);
+          const limit = clampInt(url.searchParams.get('limit') ?? hc.maxResults, 1, 20, hc.maxResults ?? 10);
+          const [kind, keyId] = key.split(':');
+          let group = String(url.searchParams.get('group') ?? '').trim();
+          if (kind === 'group') group = keyId ?? '';
+          else if (group && !(cfg.allow?.groups ?? []).includes(group)) { sendJson({ ok: false, error: `群 ${group} 不在白名单内` }, 403); return; }
+          try {
+            const tOpen = Date.now();
+            const db = getHistoryDb();
+            const openMs = Date.now() - tOpen;
+            const t0 = Date.now();
+            const found = searchHistory({ db, keyword, group: group || null, days, limit });
+            const tookMs = Date.now() - t0;
+            const payload = { ok: true, key, keyword, group: group || null, days, limit, count: found.count, tookMs, results: found.results };
+            if (url.searchParams.get('debug') === '1') {
+              payload.timing = { openMs, searchMs: tookMs, stateDir: STATE_DIR, dbFile: cfg.historyIndex?.dbFile, node: process.version };
+            }
+            sendJson(payload);
+          } catch (error) {
+            log(`[history] 检索失败：${String(error?.message ?? error).slice(0, 200)}`);
+            sendJson({ ok: false, error: '检索失败：' + String(error?.message ?? error).slice(0, 160) }, 500);
+          }
+          return;
+        }
         if (req.method === 'GET' && url.pathname === '/api/socialV2/prompt') {
           const key = String(url.searchParams.get('key') ?? '').trim();
           if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
@@ -6046,6 +6094,7 @@ async function main() {
             stickerNote: 'qq_sticker_note',
             collectSticker: 'qq_collect_sticker',
             getSelfImage: 'qq_get_self_image',
+            searchHistory: 'qq_search_history',
             sendVoice: 'qq_send_voice / qq_list_voices'
           };
           const tools = cfg.socialV2?.tools ?? {};
@@ -10132,6 +10181,52 @@ async function main() {
     setTimeout(tick, 120_000).unref?.();
     setInterval(tick, intervalMs).unref();
     log(`记忆库 WAL 维护：每 ${Math.round(intervalMs / 60000)} 分钟做一次 TRUNCATE checkpoint`);
+  }
+  let historyIndexStarted = false;
+  let historyDb = null;
+  let historyIndexing = false;
+  // 惰性打开索引库：第一次检索/索引时才建表，避免启动时多一次 IO。
+  function getHistoryDb() {
+    if (historyDb) return historyDb;
+    const file = String(cfg.historyIndex?.dbFile || HISTORY_DEFAULTS.dbFile);
+    const dbPath = path.isAbsolute(file) ? file : path.join(STATE_DIR, file);
+    historyDb = openHistoryDb(dbPath);
+    return historyDb;
+  }
+  // C1 自动索引：启动 2 分钟后跑一次，之后每 refreshHours 小时一次；只索引白名单群。
+  function startHistoryIndex() {
+    if (historyIndexStarted) return;
+    historyIndexStarted = true;
+    const hc = cfg.historyIndex;
+    if (!hc || hc.enabled !== true) { log('群聊检索：未启用（historyIndex.enabled=false）'); return; }
+    const groups = (cfg.allow?.groups ?? []).map((g) => String(g)).filter(Boolean);
+    if (!groups.length) { log('群聊检索：白名单没有群，跳过索引'); return; }
+    // 索引放到**子进程**里跑：13k 条消息的 tokenize+FTS 写入在桥接主线程上会把检索卡到秒级，
+    // 子进程用独立连接写 WAL，桥接这边读同一份库始终是毫秒级。
+    const script = path.join(ROOT, 'scripts', 'index-history.mjs');
+    const tick = () => {
+      if (historyIndexing) return;
+      historyIndexing = true;
+      const startedAt = Date.now();
+      const args = [script, '--days', String(hc.days), '--group', groups.join(','), '--json', '--quiet'];
+      execFile(process.execPath, args, { cwd: ROOT, windowsHide: true, timeout: 20 * 60_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+        historyIndexing = false;
+        const secs = Math.round((Date.now() - startedAt) / 1000);
+        if (error) {
+          log(`[history] 索引子进程失败（${secs}s）：${String(stderr || error.message).replace(/\s+/g, ' ').slice(0, 200)}`);
+          return;
+        }
+        try {
+          const parsed = JSON.parse(String(stdout).trim() || '{}');
+          log(`[history] 索引完成：${groups.length} 个群拉取 ${parsed.total ?? 0} 条，新增 ${parsed.inserted ?? 0} 条，用时 ${secs}s（库 ${parsed.stats?.total ?? '?'} 条）`);
+        } catch {
+          log(`[history] 索引完成（${secs}s）`);
+        }
+      });
+    };
+    setTimeout(tick, 120_000).unref?.();
+    setInterval(tick, Math.max(1, Number(hc.refreshHours) || 6) * 3600_000).unref();
+    log(`群聊检索：已启用（最近 ${hc.days} 天，${groups.length} 个白名单群，每 ${hc.refreshHours} 小时索引一次）`);
   }
   async function reportTurnFailure(key, kind, error, notify = true) {
     if (kind === 'error') {
@@ -15256,6 +15351,7 @@ async function main() {
   startDshWatch();
   startOwnerAlerts();
   startWalCheckpoint();
+  startHistoryIndex();
   startSnowlumaWatch();
   startConsoleServer();
 

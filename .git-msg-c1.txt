@@ -1,0 +1,7 @@
+feat(history): C1 群聊检索（FTS5 索引 + qq_search_history 工具，检索 <35ms）
+
+- src/history-index.js：中文单字+二元组分词、英文整词拆段；messages 表 + FTS5 外部内容表与触发器
+- scripts/index-history.mjs：分页回溯 30 天建库，桥接以子进程运行（首轮 120s、每 6h）
+- GET /api/socialV2/history-search + MCP 工具 qq_search_history + 控制台开关 + 提示词第 15 条
+- 带 group 的 FTS 查询改 CROSS JOIN，600ms → 1ms（查询规划器原先先扫群索引）
+- 单测 scripts/test-history-index.mjs 4/4
