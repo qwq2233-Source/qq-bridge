@@ -22,6 +22,7 @@ import { NodeApiClient, unwrap, createTurnCollector, discoverDshLaunchToken } fr
 import { discoverDshBaseUrl } from './dsh-endpoint.js';
 import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-plain.js';
 const stripLoneSurrogates = (value) => { const s = String(value ?? ''); let o = ''; for (let i = 0; i < s.length; i += 1) { const c = s.charCodeAt(i); if (c >= 0xd800 && c <= 0xdbff) { const n = s.charCodeAt(i + 1); if (n >= 0xdc00 && n <= 0xdfff) { o += s[i] + s[i + 1]; i += 1; } continue; } if (c >= 0xdc00 && c <= 0xdfff) continue; o += s[i]; } return o; };
+const countLoneSurrogates = (value) => { const s = String(value ?? ''); let n = 0; for (let i = 0; i < s.length; i += 1) { const c = s.charCodeAt(i); if (c >= 0xd800 && c <= 0xdbff) { const d = s.charCodeAt(i + 1); if (d >= 0xdc00 && d <= 0xdfff) i += 1; else n += 1; } else if (c >= 0xdc00 && c <= 0xdfff) n += 1; } return n; };
 import { SENSITIVE_RE } from './sensitive.js';
 import { looksLikeUnfinished } from './v2-wait.js';
 import { compactModelMessage, describeAge, sanitizeUntrustedText } from './qq-model-view.js';
@@ -9888,6 +9889,9 @@ async function main() {
   }
 
   const ownerNoticeAt = new Map(); // kind -> 上次私聊 owner 的时间（同类 30 分钟一条）
+  const turnFailStreak = new Map(); // key -> { count, lastAt }：连续失败计数，用于自动重置卡死的会话
+  const TURN_FAIL_AUTO_RESET = 3;
+  const TURN_FAIL_WINDOW_MS = 30 * 60 * 1000;
   function notifyOwnerModelIssue(key, human, detail) {
     const ownerQQ = String(cfg.ownerQQ ?? '');
     const ownerKey = `private:${ownerQQ}`;
@@ -9905,6 +9909,16 @@ async function main() {
       log(`⚠️ agent 处理出错 (${key})：${detail}`);
       appendActivity(`${key} agent 处理出错：${detail.slice(0, 80)}`);
       const human = humanizeAgentError(detail);
+      const streakNow = Date.now();
+      const streakRec = turnFailStreak.get(key) ?? { count: 0, lastAt: 0 };
+      if (streakNow - streakRec.lastAt > TURN_FAIL_WINDOW_MS) streakRec.count = 0;
+      streakRec.count += 1;
+      streakRec.lastAt = streakNow;
+      turnFailStreak.set(key, streakRec);
+      if (streakRec.count >= TURN_FAIL_AUTO_RESET) {
+        log(`⚠️ ${key} 连续 ${streakRec.count} 轮失败，准备自动重置会话`);
+        autoResetStuckSession(key, detail).catch(() => {});
+      }
       if (human.kind !== 'other') {
         log(`模型侧问题判定：${human.kind}（${key}）`);
         notifyOwnerModelIssue(key, human, detail);
@@ -9923,6 +9937,46 @@ async function main() {
     turnNoticeTimes.set(key, now);
     await sendToQQ(key, kind === 'error' ? '⚠️ 暂时无法处理消息，请稍后再试。' : '⏹️ 已停止', { ai: true });
     return true;
+  }
+
+  // 连续失败兜底：会话被坏历史卡住时（例如请求体 JSON 解析失败），重置上下文比让群哑着好。
+  async function autoResetStuckSession(key, detail) {
+    try {
+      const oldSessionId = state.sessions[key];
+      if (!oldSessionId) return;
+      sessionEpoch++;
+      delete state.sessions[key];
+      delete state.sessionPolicies[key];
+      modelAppliedSessions.delete(oldSessionId);
+      reverse.delete(oldSessionId);
+      forgetDeliveryCursor(oldSessionId);
+      collectors.delete(oldSessionId);
+      sendToolSucceededSessions.delete(oldSessionId);
+      pendingSendToolCalls.delete(oldSessionId);
+      v2TurnStartAt.delete(oldSessionId);
+      turnLastEventAt.delete(oldSessionId);
+      turnLeaseNoted.delete(oldSessionId);
+      toolCallNames.delete(oldSessionId);
+      const pe = pending.get(key);
+      if (pe) { clearTimeout(pe.timer); cancelPendingEntry(pe).catch(() => {}); }
+      pending.delete(key);
+      queued.delete(key);
+      queuedHintAt.delete(key);
+      sessionPromises.delete(key);
+      drainPromptQueue(key, '会话已自动重置');
+      turnFailStreak.delete(key);
+      saveState();
+      try { await withTimeout(api.stopSessionWork(oldSessionId), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); } catch (error) { log(`⚠️ 停止旧会话失败 ${key}：${error?.message ?? error}`); }
+      try { await withTimeout(api.workspace.archiveSession({ sessionId: oldSessionId }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); } catch {}
+      log(`⚠️ ${key} 连续失败，已自动重置会话上下文（旧会话 ${oldSessionId} 已归档），下条消息会开新会话`);
+      appendActivity(`${key} 连续失败，自动重置会话上下文`);
+      const ownerQQ = String(cfg.ownerQQ ?? '');
+      if (ownerQQ) {
+        sendToQQ(`private:${ownerQQ}`, `⚠️ ${key} 连续 ${TURN_FAIL_AUTO_RESET} 轮请求失败，已自动重置该会话上下文（群不用管，下条消息会自动恢复）。原始错误：${String(detail).slice(0, 160)}`, { ai: false }).catch(() => {});
+      }
+    } catch (error) {
+      log(`自动重置会话失败 ${key}：${error?.message ?? error}`);
+    }
   }
 
   // 统一出站消息：先完整文本审计，再发送。返回是否真的发出。
@@ -11277,7 +11331,13 @@ async function main() {
     if (opts.farewell) social.exitingSessions.add(sessionId);
     let accepted;
     try {
-      accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content: Array.isArray(content) ? content.map((part) => (part && part.type === 'text' ? { ...part, text: stripLoneSurrogates(part.text) } : part)) : content });
+      const safeContent = Array.isArray(content) ? content.map((part) => (part && part.type === 'text' ? { ...part, text: stripLoneSurrogates(part.text) } : part)) : content;
+      const loneCount = Array.isArray(content) ? content.reduce((n, part) => n + (part && part.type === 'text' ? countLoneSurrogates(part.text) : 0), 0) : 0;
+      if (loneCount > 0) {
+        log(`⚠️ 提示词含 ${loneCount} 个孤立代理，已在发送前清洗 (${key})`);
+        appendActivity(`${key} 提示词清洗孤立代理 ${loneCount} 处`);
+      }
+      accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content: safeContent });
     } catch (error) {
       if (opts.farewell) social.exitingSessions.delete(sessionId);
       throw error;
@@ -14154,6 +14214,7 @@ async function main() {
       // 回合正常收尾：collector 立刻释放。v2TurnStartAt 留给调用方（无行动判定要用它），
       // 调用方在 `if (ended)` 分支里用完再删。
       markTurnDelivered(sessionId, ended.turn, event?.seq);
+      if (ended?.reason?.kind !== 'error' && ended?.reason?.kind !== 'aborted') { const okKey = reverse.get(sessionId); if (okKey) turnFailStreak.delete(okKey); }
       collectors.delete(sessionId);
     } else if (event?.type === 'turn/end' && (!collector || collector.size?.() === 0)) {
       collectors.delete(sessionId);
