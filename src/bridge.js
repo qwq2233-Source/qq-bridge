@@ -1234,6 +1234,15 @@ function loadConfig() {
     groups: false,
     ...(file.queueHint ?? {})
   };
+  // 运维告警（P0）：出事时私聊 owner，群里永不出现。failAlertAfter=连续几轮失败就告警，
+  // dshDownAlertMs=DSH 离线多久告警，digestAt=每日简报时刻（本地时间）。
+  cfg.alerts = {
+    enabled: true,
+    failAlertAfter: 2,
+    dshDownAlertMs: 10 * 60 * 1000,
+    digestAt: '09:00',
+    ...(file.alerts ?? {})
+  };
   roleInjectMaxChars = applyRoleInjectLimit(cfg.role.maxInjectChars);
   if (roleInjectMaxChars !== cfg.role.maxInjectChars) {
     log(`人格注入上限已按范围校正为 ${roleInjectMaxChars} 字符（配置值 ${cfg.role.maxInjectChars}，允许 1000~20000）`);
@@ -3865,6 +3874,8 @@ async function main() {
     log(`DSH 端点已自愈：${previous} → ${found}（已校验 ${dshIdentityNamespace} 命名空间）`);
     return true;
   };
+  let dshDownSince = 0;
+  let dshDownAlerted = false;
   const checkDsh = async () => {
     let ok = false;
     try {
@@ -3880,6 +3891,14 @@ async function main() {
     }
     if (ok) {
       dshLastOkAt = Date.now();
+      if (dshDownSince) {
+        const downMs = Date.now() - dshDownSince;
+        dshDownSince = 0;
+        dshDownAlerted = false;
+        if (downMs >= 5 * 60 * 1000) {
+          alertOwner(`ℹ️ DSH 已恢复：刚才离线约 ${Math.round(downMs / 60000)} 分钟，期间消息在队列里等它。`, { throttleKey: 'dsh-recover', windowMs: 60 * 60 * 1000 });
+        }
+      }
       // 模式来源：'dsh' = 设置页说了算；'local' = DSH 正常但没注册 qq-mode 命名空间，
       // 回退本地 mode.json。DSH 不可用的情况走不到这里（见下方 else）。
       const modeSource = await refreshMode();
@@ -3928,6 +3947,12 @@ async function main() {
       void replayDeferredDeliveries();
     } else if (dshReady) {
       dshReady = false;
+      dshDownSince ||= Date.now();
+      if (!dshDownAlerted && Date.now() - dshDownSince >= (cfg.alerts?.dshDownAlertMs ?? 600000)) {
+        dshDownAlerted = true;
+        const mins = Math.round((Date.now() - dshDownSince) / 60000);
+        alertOwner(`⚠️ DSH 已离线 ${mins} 分钟，QQ 消息在排队等它回来。若是我故意关的就忽略这条。`, { throttleKey: 'dsh-down', windowMs: 60 * 60 * 1000 });
+      }
       log('⚠️ DSH 不可用（重启中？），QQ 消息将入队等待');
       // 端点自愈默认关闭：必须明确说出「我在等哪个地址」，否则运维会以为桥接已经
       // 换了实例、或者以为它自己会找到新端口（2026-11-22 那次的踩法）。
@@ -9903,10 +9928,103 @@ async function main() {
       .catch((error) => log(`通知 owner 失败：${error?.message ?? error}`));
   }
 
+  // ── P0 运维告警 + 每日简报 ─────────────────────────────────────────────
+  // 2026-12-12 凌晨：群哑了 14 分钟才发现——缺的不是自愈，而是「出事让我知道」。
+  // 告警一律私聊 owner（ai:false），群里永不出现；同类告警有节流，避免刷屏。
+  const BOT_COUNTERS_FILE = path.join(STATE_DIR, 'bot-counters.json');
+  const HEARTBEAT_FILE = path.join(STATE_DIR, 'heartbeat.json');
+  const DAILY_DIGEST_FILE = path.join(STATE_DIR, 'daily-digest.json');
+  const ownerAlertAt = new Map(); // throttleKey -> 上次发送时间
+  function todayKey() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+  const freshCounters = () => ({ date: todayKey(), turnError: 0, autoReset: 0, compactOk: 0, compactFail: 0 });
+  let counters = (() => {
+    const raw = readJsonSafe(BOT_COUNTERS_FILE, null);
+    return raw && raw.date === todayKey() ? raw : freshCounters();
+  })();
+  function bumpCounter(name) {
+    if (counters.date !== todayKey()) counters = freshCounters();
+    counters[name] = (Number(counters[name]) || 0) + 1;
+    try { atomicWriteJson(BOT_COUNTERS_FILE, counters); } catch (error) { log(`写计数文件失败：${error?.message ?? error}`); }
+  }
+  function alertOwner(text, { throttleKey = '', windowMs = 10 * 60 * 1000 } = {}) {
+    if (cfg.alerts?.enabled === false) return;
+    const ownerQQ = String(cfg.ownerQQ ?? '');
+    if (!ownerQQ) return;
+    const now = Date.now();
+    if (throttleKey) {
+      if (now - (ownerAlertAt.get(throttleKey) ?? 0) < windowMs) return;
+      ownerAlertAt.set(throttleKey, now);
+    }
+    log(`[alert] 私聊 owner：${String(text).split("\n")[0].slice(0, 120)}`);
+    sendToQQ(`private:${ownerQQ}`, text, { ai: false })
+      .catch((error) => log(`告警发送失败：${error?.message ?? error}`));
+  }
+  function buildDailyDigest() {
+    const s = tokenLedger.series({ hours: 24 });
+    let hit = 0, miss = 0, out = 0;
+    for (const row of s.rows ?? []) {
+      hit += Number(row.cacheHit) || 0;
+      miss += Number(row.cacheMiss) || 0;
+      out += Number(row.output) || 0;
+    }
+    const inputAll = hit + miss;
+    const rate = inputAll > 0 ? ((hit / inputAll) * 100).toFixed(1) : '-';
+    return [
+      '📊 机器人日报（过去 24 小时）',
+      `• 对话 ${s.totals.turns} 轮 · 计费请求 ${s.totals.steps} 次`,
+      `• 输入 ${miss.toLocaleString()} 未命中 + ${hit.toLocaleString()} 命中（缓存命中率 ${rate}%）`,
+      `• 输出 ${out.toLocaleString()} tokens · 估算花费 ${s.currency ?? 'CNY'} ${Number(s.totals.cost || 0).toFixed(4)}`,
+      `• 出错 ${counters.turnError} 次 · 自动重置 ${counters.autoReset} 次 · 压缩 ${counters.compactOk} 成功 / ${counters.compactFail} 失败`,
+      `• 当前：DSH ${dshReady ? '正常' : '离线'} · 白名单群 ${cfg.allow?.groups?.length ?? 0} 个`
+    ].join("\n");
+  }
+  function digestTick() {
+    if (cfg.alerts?.enabled === false) return;
+    const [hh, mm] = String(cfg.alerts?.digestAt ?? '09:00').split(':').map((x) => Number(x));
+    if (!Number.isFinite(hh)) return;
+    const now = new Date();
+    const target = new Date(now);
+    target.setHours(hh, Number.isFinite(mm) ? mm : 0, 0, 0);
+    // 只在当天点位之后补发一次；过了午夜就不再补昨天的报告。
+    if (now < target) return;
+    const date = todayKey();
+    if (readJsonSafe(DAILY_DIGEST_FILE, null)?.date === date) return;
+    const text = buildDailyDigest();
+    log('[digest] 发送每日简报');
+    atomicWriteJson(DAILY_DIGEST_FILE, { date, at: Date.now() });
+    sendToQQ(`private:${String(cfg.ownerQQ ?? '')}`, text, { ai: false })
+      .catch((error) => log(`日报发送失败：${error?.message ?? error}`));
+  }
+  let ownerAlertsStarted = false;
+  function startOwnerAlerts() {
+    if (ownerAlertsStarted) return;
+    ownerAlertsStarted = true;
+    // 上次心跳距今 = 我离线了多久（崩溃/被关停都会留下这条线索）。
+    try {
+      const prev = readJsonSafe(HEARTBEAT_FILE, null);
+      const gap = prev?.at ? Date.now() - Number(prev.at) : 0;
+      if (gap > 3 * 60 * 1000) {
+        setTimeout(() => alertOwner(`ℹ️ 桥接已回来：上次心跳在 ${Math.round(gap / 60000)} 分钟前。若期间群里有人说话，已按断线补收处理。`, { throttleKey: 'boot-gap', windowMs: 10 * 60 * 1000 }), 12000).unref?.();
+      }
+    } catch {}
+    const heartbeat = () => {
+      try { atomicWriteJson(HEARTBEAT_FILE, { at: Date.now(), bootAt: Date.now() - os.uptime() * 1000, pid: process.pid }); } catch {}
+    };
+    heartbeat();
+    setInterval(heartbeat, 60_000).unref();
+    setInterval(digestTick, 60_000).unref();
+    setTimeout(digestTick, 20_000).unref?.();
+    log(`运维告警已启用：连续 ${cfg.alerts?.failAlertAfter ?? 2} 轮失败私聊 owner · DSH 离线 ${Math.round((cfg.alerts?.dshDownAlertMs ?? 600000) / 60000)} 分钟告警 · 日报 ${cfg.alerts?.digestAt ?? '09:00'}`);
+  }
   async function reportTurnFailure(key, kind, error, notify = true) {
     if (kind === 'error') {
       const detail = redactSensitiveText(redactKnownTokensOnly(String(error?.message ?? error ?? '未知错误'))).slice(0, 500);
       log(`⚠️ agent 处理出错 (${key})：${detail}`);
+      bumpCounter('turnError');
       appendActivity(`${key} agent 处理出错：${detail.slice(0, 80)}`);
       const human = humanizeAgentError(detail);
       const streakNow = Date.now();
@@ -9915,6 +10033,9 @@ async function main() {
       streakRec.count += 1;
       streakRec.lastAt = streakNow;
       turnFailStreak.set(key, streakRec);
+      if (streakRec.count === (cfg.alerts?.failAlertAfter ?? 2)) {
+        alertOwner(`⚠️ 会话 ${key} 连续 ${streakRec.count} 轮请求失败（第 ${TURN_FAIL_AUTO_RESET} 轮将自动重置上下文）\n${human.kind !== 'other' ? human.text : detail.slice(0, 120)}`, { throttleKey: `turnfail:${key}`, windowMs: 20 * 60 * 1000 });
+      }
       if (streakRec.count >= TURN_FAIL_AUTO_RESET) {
         log(`⚠️ ${key} 连续 ${streakRec.count} 轮失败，准备自动重置会话`);
         autoResetStuckSession(key, detail).catch(() => {});
@@ -9965,6 +10086,7 @@ async function main() {
       sessionPromises.delete(key);
       drainPromptQueue(key, '会话已自动重置');
       turnFailStreak.delete(key);
+      bumpCounter('autoReset');
       saveState();
       try { await withTimeout(api.stopSessionWork(oldSessionId), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); } catch (error) { log(`⚠️ 停止旧会话失败 ${key}：${error?.message ?? error}`); }
       try { await withTimeout(api.workspace.archiveSession({ sessionId: oldSessionId }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); } catch {}
@@ -10126,9 +10248,11 @@ async function main() {
         lastCompactAt.set(sessionId, Date.now());
         lastPromptTokens.delete(sessionId);
         log(`已压缩会话上下文 ${key || sessionId}（${reason}）：${text || '完成'}`);
+        bumpCounter('compactOk');
         return { ok: true, text: text || '已压缩历史上下文。' };
       }
       log(`压缩会话上下文失败 ${key || sessionId}（${reason}）：${text || '未知原因'}`);
+      bumpCounter('compactFail');
       return { ok: false, text: text || '压缩失败（DSH 未返回原因）。' };
     } catch (error) {
       const msg = String(error?.message ?? error);
@@ -15011,6 +15135,7 @@ async function main() {
     syncStickerLibrary(true).catch((error) => log('启动预热表情库失败:', error?.message ?? error));
   }
   startDshWatch();
+  startOwnerAlerts();
   startSnowlumaWatch();
   startConsoleServer();
 
