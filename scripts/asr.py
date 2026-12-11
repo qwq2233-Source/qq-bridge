@@ -61,6 +61,8 @@ def main():
     ap.add_argument("--ffmpeg", default=None)
     ap.add_argument("--no-vad", dest="no_vad", action="store_true")
     ap.add_argument("--max-seconds", type=float, default=180.0)
+    # 中文默认提示语：不写这句 Whisper 经常吐繁体/夹杂英文，写了自己会压成简体。
+    ap.add_argument("--initial-prompt", default="\u4ee5\u4e0b\u662f\u666e\u901a\u8bdd\u7684\u53e5\u5b50\u3002")
     a = ap.parse_args()
 
     out = Path(a.out)
@@ -95,7 +97,8 @@ def main():
     resolved = resolve_model(a.model)
     model = WhisperModel(resolved, device="cpu", compute_type="int8")
     language = a.language or None
-    segments, info = model.transcribe(audio, vad_filter=not a.no_vad, language=language)
+    segments, info = model.transcribe(audio, vad_filter=not a.no_vad, language=language,
+                                    initial_prompt=(a.initial_prompt or None))
     lines = []
     for seg in segments:
         text = (seg.text or "").strip()

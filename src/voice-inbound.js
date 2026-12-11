@@ -16,6 +16,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolveFfmpeg } from './voice-core.js';
 import { resolveUv } from './video-digest.js';
+import { isSilk, silkToWav } from './silk-audio.js';
 
 export const INBOUND_DEFAULTS = Object.freeze({
   enabled: false,
@@ -101,7 +102,9 @@ async function fetchPttText(messageRef, gateway, settings, log) {
       log('[asr] QQ 转写不可用：' + String(body.message ?? body.wording ?? ('HTTP ' + res.status)));
       return '';
     }
-    return String(body.data?.text ?? '').trim();
+    const text = String(body.data?.text ?? '').trim();
+    if (!text) log('[asr] QQ 转写为空（status=' + body.status + ', retcode=' + body.retcode + '）');
+    return text;
   } catch (error) {
     log('[asr] QQ 转写请求失败：' + String(error?.message ?? error));
     return '';
@@ -131,6 +134,60 @@ async function downloadAudio(url, settings, log) {
   }
 }
 
+/** 网关 /get_record out_format=wav：SnowLuma 自带能解 SILK 的 ffmpeg。 */
+async function fetchRecordWav(seg, gateway, settings, log) {
+  const data = seg?.data ?? {};
+  const file = String(data.file ?? data.file_id ?? '').trim();
+  if (!file) return null;
+  const base = String(gateway?.httpUrl || '').replace(/\/+$/, '');
+  if (!base) return null;
+  const timeoutMs = Math.max(10000, Number(settings.asrTimeoutMs) || 30000);
+  try {
+    const res = await fetch(base + '/get_record', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(gateway?.accessToken ? { authorization: 'Bearer ' + gateway.accessToken } : {})
+      },
+      body: JSON.stringify({ file, out_format: 'wav' }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body.status !== 'ok' || body.retcode !== 0) {
+      log('[asr] 网关转码不可用：' + String(body.message ?? body.wording ?? ('HTTP ' + res.status)));
+      return null;
+    }
+    const b64 = String(body.data?.base64 ?? '').trim();
+    if (!b64) {
+      log('[asr] 网关转码没有返回数据');
+      return null;
+    }
+    const buf = Buffer.from(b64, 'base64');
+    return buf.length ? buf : null;
+  } catch (error) {
+    log('[asr] 网关转码请求失败：' + String(error?.message ?? error));
+    return null;
+  }
+}
+
+/** 帧长前缀/采样率各试一遍，把能解的组合写进日志，省得下次再猜。 */
+async function decodeSilkVariants(rawBuf, log) {
+  const variants = [
+    { label: '剥头@24000', buf: silkPayload(rawBuf), rate: 24000 },
+    { label: '剥头@16000', buf: silkPayload(rawBuf), rate: 16000 },
+    { label: '整包@24000', buf: rawBuf, rate: 24000 }
+  ];
+  for (const v of variants) {
+    try {
+      const out = await silkToWav(v.buf, v.rate);
+      if (out?.wav?.length) return { ...out, label: v.label };
+    } catch (error) {
+      log('[asr] SILK 试解失败（' + v.label + '）：' + String(error?.message ?? error));
+    }
+  }
+  return null;
+}
+
 /** 跑子进程，stdout/stderr 全部忽略，stderr 重定向到日志文件（受限沙箱里 pipe 会 EPERM）。 */
 function runLogged(cmd, args, { cwd, env, timeoutMs, logPath }) {
   return new Promise((resolve) => {
@@ -155,6 +212,19 @@ function runLogged(cmd, args, { cwd, env, timeoutMs, logPath }) {
     child.on('close', (code) => finish(code ?? -1));
   });
 }
+
+function headHex(file) {
+  try {
+    const fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(32);
+    const n = fs.readSync(fd, buf, 0, 32, 0);
+    fs.closeSync(fd);
+    return buf.subarray(0, n).toString('hex');
+  } catch {
+    return '(unreadable)';
+  }
+}
+
 
 function readTail(file, maxChars) {
   try {
@@ -195,6 +265,7 @@ export async function transcribeInboundRecord({ segments, messageRef, gateway, s
   }
 
   const source = records.map(pickAudioSource).find(Boolean);
+  if (source) log('[asr] 本地转写源：' + source.kind + ' ' + String(source.value).slice(0, 160));
   if (!source) {
     log('[asr] 本地转写跳过：record 段没有可用的音频地址（字段：' + describeRecordSegment(records[0]) + '）');
     return null;
@@ -211,11 +282,50 @@ export async function transcribeInboundRecord({ segments, messageRef, gateway, s
   const workDir = await fsp.mkdtemp(path.join(tmpRoot, 'qq-voice-'));
   try {
     let input = source.value;
+    let bytes = 0;
+    let rawBuf = null;
     if (source.kind === 'http') {
-      const buf = await downloadAudio(source.value, opts, log);
-      if (!buf) return null;
-      input = path.join(workDir, 'input.audio');
-      await fsp.writeFile(input, buf);
+      rawBuf = await downloadAudio(source.value, opts, log);
+      if (!rawBuf) {
+        // 直连腾讯 CDN 失败时还有一个可靠来源：本机网关能自己下并发过来（get_record out_format=wav）。
+        const viaGateway = await fetchRecordWav(records[0], gateway, opts, log);
+        if (!viaGateway) {
+          log('[asr] 音频拿不到（直连与网关都失败），跳过本地转写');
+          return null;
+        }
+        rawBuf = viaGateway;
+        bytes = rawBuf.length;
+        input = path.join(workDir, 'input.wav');
+        await fsp.writeFile(input, rawBuf);
+        log('[asr] 音频改由网关转码提供：' + bytes + ' B');
+      } else {
+        bytes = rawBuf.length;
+        input = path.join(workDir, 'input.audio');
+        await fsp.writeFile(input, rawBuf);
+      }
+    } else {
+      try { bytes = fs.statSync(input).size; } catch { bytes = 0; }
+      rawBuf = await fsp.readFile(input).catch(() => null);
+    }
+    log('[asr] 本地转写输入：' + bytes + ' B，头 ' + headHex(input));
+    if (rawBuf && isSilk(rawBuf) && !input.endsWith('.wav')) {
+      let wavBuf = await fetchRecordWav(records[0], gateway, opts, log);
+      if (wavBuf) {
+        log('[asr] SILK 已由网关转码：' + rawBuf.length + ' B → ' + wavBuf.length + ' B WAV');
+      } else {
+        const local = await decodeSilkVariants(rawBuf, log);
+        if (local) {
+          wavBuf = local.wav;
+          log('[asr] SILK 已本地解码（' + local.label + '）：' + rawBuf.length + ' B → ' + wavBuf.length + ' B WAV（' + Math.round(local.duration) + 'ms）');
+        }
+      }
+      if (!wavBuf) {
+        log('[asr] SILK 无法解码，跳过本地转写');
+        return null;
+      }
+      const wavPath = path.join(workDir, 'input.wav');
+      await fsp.writeFile(wavPath, wavBuf);
+      input = wavPath;
     }
     const outDir = path.join(workDir, 'out');
     await fsp.mkdir(outDir, { recursive: true });
