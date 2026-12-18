@@ -1766,7 +1766,7 @@ button:active:not(:disabled) {
     <b class="err">需要控制台令牌</b>
     <span class="meta">下面所有面板都是空的、按钮都没反应，就是因为这里还没通过鉴权（接口全部返回 401）。</span>
     <div class="row" style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-      <input type="password" id="authBarInput" placeholder="粘贴控制台令牌（完整值在 qq-bridge\state\console-token）" style="min-width:320px" autocomplete="new-password">
+      <input type="password" id="authBarInput" placeholder="粘贴控制台令牌（完整值在 state 目录的 console-token，默认 qq-bridge\state）" style="min-width:320px" autocomplete="new-password">
       <button id="authBarSave" class="small">保存并重新加载</button>
       <span class="meta" id="authBarMsg"></span>
     </div>
