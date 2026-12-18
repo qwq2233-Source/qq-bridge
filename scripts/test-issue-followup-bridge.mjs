@@ -117,8 +117,12 @@ await test('#104 failed or aborted reserved2 turns remain private; other modes g
   await h.reportTurnFailure(KEY, 'error', { message: raw });
   await h.reportTurnFailure(KEY, 'error', { message: 'another private upstream error' });
   await h.reportTurnFailure(KEY, 'aborted');
-  assert.equal(h.calls.sent.length, 1);
-  assert.equal(h.calls.sent[0].text, '⚠️ 暂时无法处理消息，请稍后再试。');
+  // 管理端告警会私聊 owner（含原始错误详情），这是有意保留的管理通道；
+  // 群聊只允许出现固定提示，原始 provider 错误不得发到群里。
+  const groupSent = h.calls.sent.filter((m) => m.kind === 'group');
+  assert.equal(groupSent.length, 1);
+  assert.equal(groupSent[0].text, '⚠️ 暂时无法处理消息，请稍后再试。');
+  assert.ok(!groupSent.some((m) => m.text.includes('private-account-pool-detail')));
 });
 
 await test('#107 slash commands for another group bot produce no denial message or model wake', {}, async (h) => {

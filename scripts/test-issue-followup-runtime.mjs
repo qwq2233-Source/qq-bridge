@@ -119,12 +119,13 @@ try {
   await test('#55 unsupported reasoning effort retries the configured provider/model without effort', async () => {
     const source = fs.readFileSync(new URL('../src/bridge.js', import.meta.url), 'utf8');
     const start = source.indexOf('  async function ensureChatModel(');
-    const end = source.indexOf('\n  async function ensureSession(', start);
+    const end = source.indexOf('\n  }', start);
     assert.ok(start >= 0 && end > start);
     const requests = [];
     const context = {
       modelAppliedSessions: new Map(), modelSelectionEpoch: 1,
       cfg: { dsh: { provider: 'fixture-provider', model: 'fixture-model', reasoningEffort: 'max' } },
+      effectiveModelFor: () => ({ provider: 'fixture-provider', model: 'fixture-model', reasoningEffort: 'max' }),
       REASONING_EFFORT_DEFAULT: 'max', unwrap, log() {}, sleep: async () => {},
       api: { sessions: { selectModel: async (payload) => {
         requests.push(payload);
@@ -134,7 +135,7 @@ try {
         return { result: { ok: true, value: { selected: { provider: payload.provider, model: payload.model } } } };
       } } }
     };
-    const ensure = vm.runInNewContext(`(${source.slice(start, end).trim()})`, context);
+    const ensure = vm.runInNewContext(`(${source.slice(start, end + 4).trim()})`, context);
     assert.equal(await ensure('fixture-session'), 'applied');
     assert.ok(requests.some((r) => r.reasoningEffort === 'max'));
     assert.equal(Object.hasOwn(requests.at(-1), 'reasoningEffort'), false);

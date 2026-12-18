@@ -70,12 +70,10 @@
 - `node scripts/test-tool-restrict-guard.mjs`：7/7 通过（日志"已隐藏 95 个全局工具；0 个不存在；真正失败 0 个"）。
 - `node scripts/scan-dsh-tool-names.mjs`：假名 0、未覆盖 0。
 
-### 4.1 既有问题（与本次适配无关，已在 HEAD `7ee70b8` 复现）
+### 4.1 基线既有问题（本次一并修复）
 
-- `npm run test:audit` 当前 **39/58 脚本通过**：多个子脚本在 `scripts/audit-bridge-harness.mjs` 的 vm 上下文里报
-  `ReferenceError: INBOUND_DEFAULTS is not defined`（`src/bridge.js:1163` 的 `...INBOUND_DEFAULTS,` 来自 `src/voice-inbound.js` 的 import，
-  而 harness 的 import 剥离 + 上下文注入没有带这个模块），另有 `test-issue-followup-runtime.mjs` 报 `SyntaxError: Unexpected token 'const'`。
-  在 `git stash` 回 HEAD 后复跑 `test-audit-bridge.mjs` 同样报 INBOUND_DEFAULTS，确认是基线既有问题（下一步另修）。
+- `test:audit` 原有 **39/58 脚本通过**：多数子脚本在 `scripts/audit-bridge-harness.mjs` 的 vm 上下文里报 `ReferenceError`（harness 注入了 `bridge.js` 的 import 名，但漏了后加的 `voice-inbound` / `prompt-blocks` / `backfill` / `history-index` / `wal-checkpoint`、`yaml`、`execFile` 与 `process.*` 方法）；`test-issue-followup-runtime.mjs` 的切片在 `ensureChatModel` 后多切了压缩相关代码报 `SyntaxError`；两条 #104 用例未计入 2026-12-12 新增的 owner 私聊告警（管理通道）。
+- 修复后 `npm run test:audit` **58/58 脚本通过**。另修复 `npm audit --omit=dev --audit-level=high` 的 3 个传递依赖漏洞（`cross-spawn` → 7.1.2、`hono` → 4.13.27、`@hono/node-server` → 2.1.13，仅 `package-lock.json` 变化）。
 
 ## 5. 下次 DSH 升级的操作清单
 

@@ -25,6 +25,12 @@ import * as presetPrompt from '../src/preset-prompt.js';
 import * as roleCard from '../src/role-card.js';
 import * as stateAcl from '../src/state-acl.mjs';
 import * as videoDigest from '../src/video-digest.js';
+import yaml from 'js-yaml';
+import * as voiceInbound from '../src/voice-inbound.js';
+import * as walCheckpoint from '../src/wal-checkpoint.js';
+import * as promptBlocks from '../src/prompt-blocks.js';
+import * as backfill from '../src/backfill.js';
+import * as historyIndex from '../src/history-index.js';
 // 管理员命令表 / 分级归一化在 src/admin-commands.js（0.2.1-r2 合并后 bridge.js 从这里 import，
 // VM 里必须同样注入，否则 loadConfig 一调 normalizeOwnerQQ 就 ReferenceError）。
 import * as adminCommands from '../src/admin-commands.js';
@@ -203,13 +209,20 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   const timers = new Set();
   const context = vm.createContext({
     fs, os, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
+    yaml,
     fetch: fakeFetch,
     // 锁文件探测用（bridge.js 顶层的 consolePortInUse）；
     // 固定桩掉：测试不应该真去 netstat 宿主机。
     execFileSync: () => '',
+    execFile: () => {},
     // process 桩要带 env：voice-core / bridge 会读 process.env.FFMPEG_PATH、FFPROBE_PATH 等。
     // 之前只给 pid/platform/kill/exit，导致 `process.env.FFMPEG_PATH` 直接抛 TypeError。
-    process: { pid: process.pid, platform: process.platform, kill: process.kill, env: {}, exit: (code) => { throw new Error('unexpected exit ' + code); } },
+    process: {
+      pid: process.pid, platform: process.platform, kill: process.kill, env: {},
+      cwd: () => process.cwd(), execPath: process.execPath, version: process.version,
+      on: () => {}, once: () => {}, stdout: { write() {}, isTTY: false },
+      exit: (code) => { throw new Error('unexpected exit ' + code); }
+    },
     setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timers.add(timer); return timer; },
     clearTimeout, setInterval: () => ({ unref() {} }), clearInterval: () => {},
     NodeApiClient: class { constructor() { return api; } },
@@ -224,6 +237,11 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...adminCommands,
     ...adminTokens,
     ...wsToken,
+    ...voiceInbound,
+    ...promptBlocks,
+    ...backfill,
+    ...historyIndex,
+    checkpointMemoryDbs: walCheckpoint.checkpointMemoryDbs,
     // 只注入 bridge.js 真正 import 的名字：qq-docs 也导出 truncateText（返回 {text,truncated}），
     // 整体展开会把 md-to-plain 的 truncateText 覆盖掉，消息入库就存成 "[object Object]"。
     extractDocument: qqDocs.extractDocument,
