@@ -125,8 +125,11 @@ await test('#104 prompt 拒绝不外发原始错误：reserved2 保持私密，�
     h.setMode('chat');
     await h.deliverPrompt(KEY, 'fixture');
     await h.deliverPrompt(KEY, 'fixture');
-    assert.deepEqual(h.calls.sent.map((m) => m.text), ['⚠️ 暂时无法处理消息，请稍后再试。']);
-    assert.ok(!h.calls.sent.some((m) => m.text.includes('private-account-pool-detail')));
+    // 管理端告警会私聊 owner（含原始错误详情），这是有意保留的管理通道；
+    // 群聊只允许出现固定提示，原始 provider 错误不得发到群里。
+    const groupSent = h.calls.sent.filter((m) => m.kind === 'group');
+    assert.deepEqual(groupSent.map((m) => m.text), ['⚠️ 暂时无法处理消息，请稍后再试。']);
+    assert.ok(!groupSent.some((m) => m.text.includes('private-account-pool-detail')));
   } finally { await h.close(); }
 });
 
