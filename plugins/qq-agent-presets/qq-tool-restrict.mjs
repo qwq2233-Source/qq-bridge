@@ -118,12 +118,31 @@ export const inject = ['tools']
  *    restrict 对它们必然抛错。但用户一旦装上那两个组合包，名字就会回到全局层，
  *    所以仍然保留为**可选项名单**（{@link OPTIONAL_BUNDLE_TOOL_NAMES}）而不是删掉；
  *    扫描器/测试把这一组排除在「拼错假名」判定之外，其余名字照旧逐个对账。
+ *
+ * 2026-12-18 针对 DSH 0.3.0-rc.4 重新对账（`node scripts/scan-dsh-tool-names.mjs`，
+ * 扫描 377 个包 / 70 个工具名候选）：
+ *   ① **0.3 已删除 / 改名的 5 个旧名字**（restrict 会静默失效，是上次对账最大的教训）：
+ *      · `cordis_inspect_list` / `cordis_inspect_query` → 0.3 合并为 `cordis_inspect`
+ *      · `spawn_teammate` → Team 模式改为共享任务板（`team_task_*` 仍在）
+ *      · `working_directory` → dsh-base 不再挂这个工具（扫遍安装包无此名）
+ *      · `create_worktree` → 0.3 改为 `enter_worktree` / `exit_worktree`
+ *   ② **0.3 新增、必须隐藏的危险面**（扫描器「危险语义未覆盖」6 个 + 同族补齐）：
+ *      · `apply_patch`（dsh-tool-fs，写盘）
+ *      · `cordis_inspect`（读宿主运行期状态）
+ *      · `session_send_message`（dsh-tool-session-control，跨会话发消息）
+ *      · `timeline_read`（dsh-timeline，读任务树/进度汇报；同包其余 4 个 *_ 一并列回归网）
+ *      · `user_terminal_list` / `user_terminal_read`（dsh-terminal-panel，读用户自己的终端）
+ *      · `list_host`（dsh-tool-exec-host，切换执行主机）
+ *      · `enter_worktree` / `exit_worktree`（写盘 + 起 git 进程）
+ *   ③ 0.3 Web 组合默认不再全局挂 `web_search` / `web_fetch`（改由各 preset 自己挂 tool-web），
+ *      因此守卫仍**不**额外放行它们；QQ 的联网搜索走 `mcp__web-search-safe__` 前缀
+ *      （verify 脚本有一条断言：守卫源码里不得出现这两个字面量）。
  */
 const LOCAL_EXECUTION_TOOLS = [
   // shell / 进程
   'pwsh', 'bash',
   // 文件读写
-  'read', 'read_image', 'write', 'edit', 'str_replace_editor',
+  'read', 'read_image', 'write', 'edit', 'apply_patch', 'str_replace_editor',
   // 文件检索
   'glob', 'grep',
   // 自带运行时（Python/Node/pnpm 的绝对路径）⇒ 等于把"跑代码"递给模型
@@ -132,8 +151,8 @@ const LOCAL_EXECUTION_TOOLS = [
   'subagent', 'subagent_fork', 'list_subagent_models',
   'send_message', 'interrupt_agent', 'list_agents',
   'workflow', 'ralph',
-  // 插件/cordis 运行期检查：能读宿主状态（0.1.7 起只有这两个名字）
-  'cordis_inspect_list', 'cordis_inspect_query',
+  // 插件/cordis 运行期检查：能读宿主状态（0.3 起合并为这一个名字）
+  'cordis_inspect',
   // 本机文件 + 进程：plugin-guard 会改写配置并 spawn pnpm
   // 注（本机 2026-10-11）：这三个名字来自 `dsh-plugin-guard` bundle，本 profile 没装它，
   // 因此启动日志会有三行 `skip restrict <name>: unknown global tool`。这是**预期噪音**：
@@ -149,7 +168,7 @@ const LOCAL_EXECUTION_TOOLS = [
   //   ① 全局层默认启用 ⇒ 真的会进仿真会话
   'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
   //   ② 派生 agent / 执行外部代码
-  'spawn_teammate', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
+  'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
   //   ③ 插件装载权（= 任意代码执行）
   'plugin_manager',
   //   ④ 无人值守的自我调度
@@ -159,16 +178,27 @@ const LOCAL_EXECUTION_TOOLS = [
   //   判成假名（否则在 0.2.0 和 0.2.1 两种机器上会各报一次假红）。
   'schedule_create', 'schedule_list',
   // 0.2.1 新增对账（2026-10-22，见上方长注释）：
-  //   ① dsh-base 默认启用 ⇒ 全局层继承
-  'working_directory',
+  //   ①（working_directory 在 0.3.0 已不存在，见 0.3 注释）
   //   ② 终端（= shell）
   'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list',
   //   ③ 会话历史检索（能读别的会话的事件正文）
   'session_search', 'session_trace', 'session_event_read', 'session_event_search', 'session_event_trace',
-  //   ④ 装载权 / 写盘起进程
-  'plugin_market', 'create_worktree',
+  //   ④ 装载权（create_worktree 在 0.3.0 已改名 enter_worktree/exit_worktree，见 0.3 注释）
+  'plugin_market',
   //   ⑤ team 家族同族补齐
   'wait_agent',
+  // 0.3.0 新增对账（2026-12-18，见上方长注释）：
+  //   ① 跨会话发消息 / 切换执行主机
+  'session_send_message', 'list_host',
+  //   ② 任务树/进度汇报（读本身无害，但 QQ 会话用不到，列进来当回归网）
+  'timeline_read', 'timeline_pull', 'timeline_reply', 'timeline_tasks', 'timeline_tree',
+  //   ③ 用户自己的终端（只读，但也是宿主机信息）
+  'user_terminal_list', 'user_terminal_read',
+  //   ④ 工作树写盘 + 起 git 进程
+  'enter_worktree', 'exit_worktree',
+  //   ⑤ Office skill 激活后才注册的文档工具（dsh-tool-document）：能读/转文档；
+  //      QQ preset 不挂 skill，列进来是回归网
+  'document_render', 'document_convert', 'document_recalculate',
   // 已装但当前未进 bundles 的插件（一旦加回就是新口子）
   'dev_mode_set', 'dev_mode_status', 'dev_mode_subagent',
 ]

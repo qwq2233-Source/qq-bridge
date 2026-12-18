@@ -93,7 +93,7 @@ Most detailed documentation is currently in Chinese.
 | Modes, permissions, and commands | [Usage rules](RULES.md) |
 | Admin commands (`/recall`, `/role`, `/silent`, …) | [Admin commands](docs/guides/ADMIN_COMMANDS.md) |
 | Switch the OneBot endpoint | [Endpoint switch](docs/guides/ENDPOINT_SWITCH.md) |
-| Check changes before or after a DSH upgrade | [DSH 0.2.1 notes](docs/guides/DSH_021_ADAPTATION.md) · [DSH 0.2.0 notes](docs/guides/DSH_020_ADAPTATION.md) |
+| Check changes before or after a DSH upgrade | [DSH 0.3.0 notes](docs/guides/DSH_030_ADAPTATION.md) · [DSH 0.2.1 notes](docs/guides/DSH_021_ADAPTATION.md) · [DSH 0.2.0 notes](docs/guides/DSH_020_ADAPTATION.md) |
 | Understand the `state/` layout | [State layout](docs/guides/STATE.md) |
 | Model usage and cost estimates | [Usage dashboard](docs/guides/TOKEN_USAGE_CONSOLE.md) |
 | Contribute | [Contributing](CONTRIBUTING.md) · [Security baseline](docs/guides/SECURITY_BASELINE.md) |

@@ -355,7 +355,7 @@ HTTP transport 下起作用，而三个 MCP server 全是 stdio。清掉是为�
 
 ## 10. 下次 DSH 升级的操作清单（可复用）
 
-1. `node scripts/verify-dsh-021-adaptation.mjs`（先看红在哪；活 DSH 段是主要信号）。
+1. `node scripts/verify-dsh-030-adaptation.mjs`（先看红在哪；活 DSH 段是主要信号；该脚本原名 `verify-dsh-021-adaptation.mjs`，0.3.0 起已改名升级）。
 2. `npm run scan:tool-names` —— **每次升级必跑**。守住两类漂移：假名静默失效、新能力漏隐藏。
 3. `node scripts/probe-020-protocol.mjs` —— 采样 `session/control` / `session/follow` / `$events` /
    `session/cancel` 的**原始帧结构**，与本文 §2.3 §8 对账。
