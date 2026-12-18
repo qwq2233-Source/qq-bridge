@@ -66,7 +66,8 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-tool-restrict-'));
 await test('报错里带 known-globals 时走整批交集：只 restrict 真实存在的名字（2 次调用）', async () => {
   const diag = path.join(tmpDir, 'diag-known.log');
   const mod = await loadPlugin(diag);
-  const known = ['list_mcp_resources', 'read_mcp_resource', 'working_directory'];
+  // 0.3.0 里真实存在的三个全局工具名（working_directory 在 0.3.0 已删除）
+  const known = ['list_mcp_resources', 'read_mcp_resource', 'cordis_inspect'];
   const { ctx, calls } = makeCtx({
     restrictImpl: (names) => {
       const unknown = names.filter((n) => !known.includes(n));

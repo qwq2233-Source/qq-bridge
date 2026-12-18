@@ -1,23 +1,28 @@
-// DSH 适配总验证（0.2.1 版）。
+// DSH 适配总验证（0.3.0 版）。
 //
 // 沿革：0.1.5 建立（verify-dsh-015-adaptation.mjs）→ 0.2.0 改名
-// （verify-dsh-020-adaptation.mjs）→ 0.2.1 改名到本文件名。文件名里的版本号
+// （verify-dsh-020-adaptation.mjs）→ 0.2.1 改名 → 0.3.0 改名到本文件名。文件名里的版本号
 // 是**它验的 DSH 版本**，不是仓库版本；一个自称 015 却在验 0.2.0 的脚本只会误导人。
 // `npm run verify:adaptation` 的入口名保持不变，所以既有调用不受影响。
 //
-// 0.2.1 实测结论（2026-10-22）：§5 的活 DSH 契约**逐项未漂移**——铸造 Cookie 鉴权、
-// settings/describe + settings/update、agentPresets/list、session/create+selectModel、
-// session/projections、control baseline 的 projections 形状、stopSessionWork、
-// $events ready 帧、session/modelCatalog、斜杠式 endpoint 全部照旧。
-// 唯一漂移在**工具面**：0.2.1 新增 `working_directory`（dsh-base 默认挂载，全局层继承）
-// 以及 terminal / session-query / plugin_market 一族，守卫名单已同轮补齐。
+// 0.3.0 实测结论（2026-12-18）：§5 的活 DSH 契约大部分照旧——铸造 Cookie 鉴权、
+// settings/describe + settings/update（qq-mode 命名空间）、agentPresets/list、
+// session/create+selectModel、session/projections、control baseline 的 projections 形状、
+// stopSessionWork、$events ready 帧、斜杠式 endpoint 全部可用。
+// **断裂点**：
+//   ① 模型目录 RPC 从 `session/modelCatalog` 迁到 `models/catalog`（models namespace 的
+//      catalog），旧路径 HTTP 404 —— bridge.js fetchModelCatalog 已改为 0.3 优先 + 旧路径回落；
+//   ② 工具面重新对账：0.3 删了 cordis_inspect_list/query（合并为 cordis_inspect）、
+//      spawn_teammate、working_directory、create_worktree（改为 enter_worktree/exit_worktree），
+//      新增 apply_patch / session_send_message / timeline_* / user_terminal_* / list_host /
+//      document_* 等危险面，守卫名单已同轮更新。
 //
 // 覆盖：
 //   §1 仓库侧 preset persona schema
 //   §2 部署侧 bundle patch / 守卫实现（preset 与 provider 行）
 //   §3 版本身份一致性
 //   §4 语法检查
-//   §5 **运行中的 DSH 0.2.0 实测**（本文件的核心）：
+//   §5 **运行中的 DSH 0.3.0 实测**（本文件的核心）：
 //        · 鉴权：本机签名密钥离线铸造 Cookie
 //        · settings/describe 可用，`qq-mode` 命名空间在列且可写
 //          （0.2.0 删除了 ctx.settings.register()，命名空间改由 entry id + Config 推导）
@@ -28,7 +33,7 @@
 //          （**不再是** 0.1.7 的 value.queues[<id>] —— 认错形状会让每次退役会话都抛错）
 //        · stopSessionWork 在真实会话上成功返回（这条是本次适配的核心回归）
 //        · $events ready 帧
-//        · session/modelCatalog 形状
+//        · models/catalog 形状（0.3 新路径；旧 session/modelCatalog 已 404）
 //        · 点号 endpoint 仍不可用（协议确为斜杠式）
 //
 // 不依赖 SnowLuma；不改动任何用户状态（探测会话会被 archive，探测工作区建在系统临时目录）。
@@ -104,7 +109,7 @@ for (const p of ['qq-chat', 'qq-chat-v2']) {
     unknownVars.length ? `未知变量: ${unknownVars.join(', ')}` : usedVars.join(', '));
 }
 
-// ── 2. 部署侧：DSH 0.1.7 的 preset 机制 ──────────────────────────────────────
+// ── 2. 部署侧：DSH preset 机制（0.1.7 起沿用至 0.3）──────────────────────────
 // 0.1.5 时这一节比的是 ~/.dsh/.agent-presets/<p>/ 下的安装副本；0.1.7 起该目录
 // **完全不再被读取**（注册表既不扫目录也不接受 preset 路径），preset 变成 bundle
 // patch 插入的一条 @deepseek-ai/dsh-agent-preset 行。因此这里改成核对：
@@ -144,6 +149,7 @@ const guardCode = guard
 check('守卫：非法工具名 fail-closed（不接受裸 return 放行）', !/typeof name !== 'string'[^\n]*\)\s*return\s*$/m.test(guardCode));
 check('守卫：不额外放行 web_search/web_fetch', !/'(?:web_search|web_fetch)'/.test(guardCode));
 check('守卫：拒绝 0.1.7 已删除的 cordis 旧工具名（避免静默失效）', !/cordis_(?:define|undefine|run|stop)/.test(guardCode));
+check('守卫：拒绝 0.3 已删除的 cordis inspect 旧名（避免静默失效）', !/cordis_inspect_(?:list|query)/.test(guardCode));
 
 // 0.2.0 工具面重新对账的结果（扫描器与守卫必须一致）。
 // 三类必须覆盖，来源见 plugins/qq-agent-presets/qq-tool-restrict.mjs 的长注释：
@@ -153,20 +159,25 @@ check('守卫：拒绝 0.1.7 已删除的 cordis 旧工具名（避免静默失�
 const GUARD_020_NAMES = [
   'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
   'subagent_codex', 'subagent_claude_code',
-  'spawn_teammate', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
+  'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
   'plugin_manager',
   'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete',
 ];
-/** 0.2.1 对账新增的名字（见守卫长注释里 2026-10-22 那段）。 */
+/** 0.2.1 对账新增的名字（0.3.0 里仍在的；working_directory/create_worktree 已删除）。 */
 const GUARD_021_NAMES = [
-  // dsh-base 0.2.1 默认挂载 ⇒ 全局层继承
-  'working_directory',
   // dsh-tool-terminal：终端 = shell
   'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list',
   // dsh-tool-session-query：跨会话读事件正文
   'session_search', 'session_trace', 'session_event_read', 'session_event_search', 'session_event_trace',
-  // 装载权 / 写盘起进程 / team 家族
-  'plugin_market', 'create_worktree', 'wait_agent',
+  // 装载权 / team 家族
+  'plugin_market', 'wait_agent',
+];
+/** 0.3.0 对账新增的危险工具名（见守卫长注释里 2026-12-18 那段）。 */
+const GUARD_030_NAMES = [
+  'apply_patch', 'cordis_inspect', 'session_send_message',
+  'timeline_read', 'user_terminal_list', 'user_terminal_read',
+  'list_host', 'enter_worktree', 'exit_worktree',
+  'document_render', 'document_convert', 'document_recalculate',
 ];
 const guardMod = await import(pathToFileURL(canonicalGuardPath).href);
 const guardNames = new Set(guardMod.RESTRICTED_TOOL_NAMES ?? []);
@@ -174,7 +185,9 @@ const optionalNames = new Set(guardMod.OPTIONAL_BUNDLE_TOOL_NAMES ?? []);
 const missingFromGuard = GUARD_020_NAMES.filter((n) => !guardNames.has(n));
 check('守卫已覆盖 0.2.0 新增的危险工具名', missingFromGuard.length === 0, missingFromGuard.join(', ') || `${guardNames.size} 个名字`);
 const missingFromGuard021 = GUARD_021_NAMES.filter((n) => !guardNames.has(n));
-check('守卫已覆盖 0.2.1 新增的危险工具名', missingFromGuard021.length === 0, missingFromGuard021.join(', ') || `${GUARD_021_NAMES.length} 个名字`);
+check('守卫已覆盖 0.2.1 对账的危险工具名（仍在 0.3 中的）', missingFromGuard021.length === 0, missingFromGuard021.join(', ') || `${GUARD_021_NAMES.length} 个名字`);
+const missingFromGuard030 = GUARD_030_NAMES.filter((n) => !guardNames.has(n));
+check('守卫已覆盖 0.3.0 新增的危险工具名', missingFromGuard030.length === 0, missingFromGuard030.join(', ') || `${GUARD_030_NAMES.length} 个名字`);
 
 // 守卫名单里的每个名字都必须是 DSH 真实注册的工具：`tools.restrict()` 对未知名字会抛错，
 // 而守卫逐个 try/catch 只打日志 ⇒ 拼错的名字 = 静默 no-op。
@@ -224,6 +237,7 @@ check('setup-dsh.mjs 新装默认 closedAgentPreset 留空（交给 DSH 默认 p
 check('bridge.js 默认模型为 deepseek-flash', /model:\s*'deepseek-flash'/.test(bridgeCode));
 check('bridge.js 不再有「无参创建会话」兜底', !/sessions\.create\(\{\}\)/.test(bridgeCode));
 check('bridge.js 含 preset 清单/默认 preset 解析', bridgeSrc.includes('resolvePresetName') && bridgeSrc.includes('refreshPresetList'));
+check('bridge.js 优先使用 0.3 的 models/catalog 模型目录 RPC', /callUnary\('models\/catalog'/.test(bridgeCode));
 
 // 安全不变量回归防线：群聊/仿真会话在 preset 缺失时必须 fail-closed。
 // 旧实现会在 preset 不在 DSH 清单里时静默回退到 DSH 默认 preset（standard，含 bash/
@@ -265,7 +279,7 @@ const SYNTAX_FILES = ['src/bridge.js', 'src/dsh-client.js', 'src/mcp-snowluma-sa
   }
 }
 
-// ── 5. 运行中的 DSH 0.2.0 ───────────────────────────────────────────────────
+// ── 5. 运行中的 DSH 0.3.0 ───────────────────────────────────────────────────
 // 鉴权走与桥接生产代码同一条路：用 ~/.dsh 里持久化的签名密钥离线铸造会话 Cookie。
 // 旧写法（从 ~/.dsh/guard/logs/server-*.out.log 里抓 `?token=`）在 0.1.7 已经死了：
 //   · 进程启动 token 是现生成的 32 字节随机数，只存在内存 WeakMap 里，不落盘；
@@ -318,11 +332,11 @@ if (qqMode) {
 // ── 5b. session/projections：读会话队列的主路径 ──────────────────────────────
 // 上一轮异常退出会留下同名目录，DSH 侧会话可能还持有句柄（Windows EPERM 删不掉）。
 // 这里退让：删不掉就换一个唯一目录，不让清理失败再制造一次“假红”。
-let probeDir = path.join(os.tmpdir(), 'qq-bridge-verify-020');
+let probeDir = path.join(os.tmpdir(), 'qq-bridge-verify-030');
 try {
   fs.rmSync(probeDir, { recursive: true, force: true });
 } catch {
-  probeDir = path.join(os.tmpdir(), 'qq-bridge-verify-020-' + Date.now().toString(36));
+  probeDir = path.join(os.tmpdir(), 'qq-bridge-verify-030-' + Date.now().toString(36));
 }
 fs.mkdirSync(probeDir, { recursive: true });
 const api = new NodeApiClient(BASE, undefined, {});
@@ -403,10 +417,13 @@ try {
     typeof readyFrame?.clientId === 'string' && readyFrame.clientId.length > 0,
     readyFrame ? `${String(readyFrame.clientId).slice(0, 8)}…` : '未收到 ready 帧');
 
-  // ── 5f. session/modelCatalog 形状 ────────────────────────────────────────
-  const catalog = await api.callUnary('session/modelCatalog', {});
-  check('session/modelCatalog 可用且给出模型分组', catalog.result?.ok === true && Array.isArray(catalog.result?.value?.groups),
+  // ── 5f. models/catalog 形状（0.3 新路径）────────────────────────────────
+  const catalog = await api.callUnary('models/catalog', {});
+  check('models/catalog 可用且给出模型分组', catalog.result?.ok === true && Array.isArray(catalog.result?.value?.groups),
     catalog.result?.ok ? `${catalog.result.value.groups.length} 组` : `${catalog.result?.error?.code}`);
+  check('models/catalog 带 default 与 routableProviders',
+    typeof catalog.result?.value?.default?.model === 'string' && Array.isArray(catalog.result?.value?.routableProviders),
+    catalog.result?.ok ? `default=${catalog.result.value.default?.provider}/${catalog.result.value.default?.model}` : '');
 
   // ── 5g. preset 真跑一个回合：提示词变量可解析（0.2.1 断裂点回归网）──────────
   // 0.2.1 把 `cwd` 从 agent loop 的提示词变量表里删掉了（只剩 provider / model）。

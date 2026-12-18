@@ -3053,20 +3053,27 @@ async function main() {
     // 默认只允许把 launch token 交给回环地址；远程 DSH 需要显式 opt-in（见 dsh-client.ensureAuth）。
     allowRemote: cfg.dsh.allowRemote === true
   });
-  // DSH 的模型目录 RPC：0.1.5 是 `session/modelCatalog`。**不能走基类门面**
-  // `api.sessions.modelCatalog` —— 桥接钉住的 `@deepseek-ai/dsh-host-apiproxy@0.1.1-rc.2`
-  // 的 sessions 门面里根本没有这个方法（只有 `models` → 已下线的 `session/models`），
-  // 调用会抛 “api.sessions.modelCatalog is not a function”，让思考强度档位静默退回内置清单。
-  // 这里直接用桥接自己覆写的 callUnary（它本来就是为「不依赖旧版客户端域方法」而存在的），
-  // 并保留一次 `session/models` 回落以兼容更老的 DSH。
+  // DSH 的模型目录 RPC：0.3.0 起是 `models/catalog`（models namespace 的 catalog，
+  // 0.3.0 删除了 `session/modelCatalog`，旧路径会 HTTP 404）。
+  // **不能走基类门面** `api.sessions.modelCatalog` —— 桥接钉住的
+  // `@deepseek-ai/dsh-host-apiproxy@0.1.1-rc.2` 的 sessions 门面没有该方法，
+  // 调用会抛 “api.sessions.modelCatalog is not a function”。这里直接用桥接自己覆写的
+  // callUnary（不依赖旧版客户端域方法），并按 0.3 → 0.2.1 → 更老的顺序回落：
+  // `models/catalog`（0.3+）→ `session/modelCatalog`（0.1.5~0.2.1）→ `session/models`（更老）。
   const modelCatalogErrorLogged = new Set();
   async function fetchModelCatalog() {
     try {
-      return await api.callUnary('session.modelCatalog', {});
+      return await api.callUnary('models/catalog', {});
     } catch (error) {
       const message = String(error?.message ?? error);
       if (!/not.?found|unknown|unsupported|404|invalid server-response/i.test(message)) throw error;
-      return api.callUnary('session.models', {});
+      try {
+        return await api.callUnary('session.modelCatalog', {});
+      } catch (legacyError) {
+        const legacyMessage = String(legacyError?.message ?? legacyError);
+        if (!/not.?found|unknown|unsupported|404|invalid server-response/i.test(legacyMessage)) throw legacyError;
+        return api.callUnary('session.models', {});
+      }
     }
   }
   const collectors = new Map(); // sessionId -> turn collector
@@ -5349,10 +5356,10 @@ async function main() {
           let catalogSource = 'fallback';
           try {
             if (!modelCatalogInFlight) {
-              modelCatalogInFlight = withTimeout(fetchModelCatalog(), 3000, 'session/modelCatalog')
+              modelCatalogInFlight = withTimeout(fetchModelCatalog(), 3000, 'models/catalog')
                 .finally(() => { modelCatalogInFlight = null; });
             }
-            const catalog = unwrap(await modelCatalogInFlight, 'session.modelCatalog');
+            const catalog = unwrap(await modelCatalogInFlight, 'models.catalog');
             const group = (catalog?.groups ?? []).find((g) => g?.id === provider);
             const entry = (group?.models ?? []).find((m) => m?.id === model);
             const efforts = entry?.reasoning?.efforts ?? [];
@@ -13884,7 +13891,7 @@ async function main() {
           const override = loadModelOverrides()[key];
           let catalogText = '';
           try {
-            const catalog = unwrap(await withTimeout(fetchModelCatalog(), 3000, 'session/modelCatalog'), 'session/modelCatalog');
+            const catalog = unwrap(await withTimeout(fetchModelCatalog(), 3000, 'models/catalog'), 'models.catalog');
             const lines = [];
             for (const g of catalog?.groups ?? []) {
               for (const m of g?.models ?? []) {
@@ -13914,7 +13921,7 @@ async function main() {
         }
         let found = null;
         try {
-          const catalog = unwrap(await withTimeout(fetchModelCatalog(), 3000, 'session/modelCatalog'), 'session/modelCatalog');
+          const catalog = unwrap(await withTimeout(fetchModelCatalog(), 3000, 'models/catalog'), 'models.catalog');
           for (const g of catalog?.groups ?? []) {
             for (const m of g?.models ?? []) {
               if (String(m?.id) === wantModel) {

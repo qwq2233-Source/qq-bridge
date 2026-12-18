@@ -58,31 +58,43 @@ const CLOSED_AGENT_PRESETS = ['qsh-closed'];
  *     spawn_teammate / team_task_*（现只在 DSH 自带 preset 里挂，列进来当回归网）；
  *   · plugin_manager（插件装载权 = 任意代码执行）；
  *   · schedule_*（无人值守的自我调度）。
+ *
+ * 2026-12-18 针对 DSH 0.3.0-rc.4 重新对账（扫描 377 包 / 70 候选）：
+ *   · 删除 5 个 0.3 已不存在的旧名字：cordis_inspect_list/query（合并为 cordis_inspect）、
+ *     spawn_teammate、working_directory、create_worktree（改为 enter_worktree/exit_worktree）；
+ *   · 补上 0.3 新增的危险面：apply_patch、cordis_inspect、session_send_message、
+ *     timeline_*、user_terminal_list/read、list_host、enter_worktree/exit_worktree、
+ *     document_*（Office skill 激活后）。
  */
 const LOCAL_EXECUTION_TOOLS = [
   'pwsh', 'bash',
-  'read', 'read_image', 'write', 'edit', 'str_replace_editor',
+  'read', 'read_image', 'write', 'edit', 'apply_patch', 'str_replace_editor',
   'glob', 'grep',
   'load_workspace_dependencies',
   'subagent', 'subagent_fork', 'list_subagent_models',
   'send_message', 'interrupt_agent', 'list_agents',
   'workflow', 'ralph',
-  'cordis_inspect_list', 'cordis_inspect_query',
+  'cordis_inspect',
   'dsh_snapshot', 'dsh_rollback', 'incident_resolved',
   'job_list', 'job_output', 'job_kill', 'skill', 'present',
   'get_goal', 'create_goal', 'update_goal',
   'dev_mode_set', 'dev_mode_status', 'dev_mode_subagent',
   // 0.2.0 新增对账
   'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
-  'spawn_teammate', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
+  'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
   'plugin_manager',
   'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete',
-  // 0.2.1 新增对账（2026-10-22）：working_directory 由 dsh-base 默认挂载（全局层继承），
-  // terminal 一族 = shell，session_* 能跨会话读事件正文，plugin_market = 装载权。
-  'working_directory',
+  // 0.2.1 新增对账（2026-10-22）：terminal 一族 = shell，session_* 能跨会话读事件正文，
+  // plugin_market = 装载权。（working_directory 在 0.3.0 已不存在。）
   'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list',
   'session_search', 'session_trace', 'session_event_read', 'session_event_search', 'session_event_trace',
-  'plugin_market', 'create_worktree', 'wait_agent',
+  'plugin_market', 'wait_agent',
+  // 0.3.0 新增对账
+  'session_send_message', 'list_host',
+  'timeline_read', 'timeline_pull', 'timeline_reply', 'timeline_tasks', 'timeline_tree',
+  'user_terminal_list', 'user_terminal_read',
+  'enter_worktree', 'exit_worktree',
+  'document_render', 'document_convert', 'document_recalculate',
   // 按需安装的可选组合包才注册的名字：0.2.1 起默认不存在，但一旦装上就要挡，
   // 所以仍在名单里；对账时按「可选项」处理（见下方 OPTIONAL_BUNDLE_TOOLS）。
   'subagent_codex', 'subagent_claude_code',

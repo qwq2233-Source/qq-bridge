@@ -91,7 +91,7 @@ Windows 也可双击 `start.bat` 以守护模式运行，关闭窗口即停止�
 | 了解模式、权限与管理命令 | [使用规则](RULES.md) |
 | 用管理员命令（`/recall` `/role` `/silent` …） | [管理员命令](docs/guides/ADMIN_COMMANDS.md) |
 | 换协议端，或 SnowLuma 不可用 | [换协议端](docs/guides/ENDPOINT_SWITCH.md) |
-| 升级 DSH 前后核对改动 | [DSH 0.2.1 适配记录](docs/guides/DSH_021_ADAPTATION.md) · [0.2.0 适配记录](docs/guides/DSH_020_ADAPTATION.md) |
+| 升级 DSH 前后核对改动 | [DSH 0.3.0 适配记录](docs/guides/DSH_030_ADAPTATION.md) · [0.2.1 适配记录](docs/guides/DSH_021_ADAPTATION.md) · [0.2.0 适配记录](docs/guides/DSH_020_ADAPTATION.md) |
 | 了解 `state/` 目录与数据落地位置 | [state 目录](docs/guides/STATE.md) |
 | 查看模型用量与费用口径 | [用量看板](docs/guides/TOKEN_USAGE_CONSOLE.md) |
 | 参与开发 | [贡献指南](CONTRIBUTING.md) · [安全基线](docs/guides/SECURITY_BASELINE.md) |

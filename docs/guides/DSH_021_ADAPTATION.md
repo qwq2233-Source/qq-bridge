@@ -32,7 +32,7 @@ Codex / Claude Code 改为按需安装，两个老工具名改判为「可选项
 
 ## 1. 协议层实测：没动
 
-`node scripts/verify-dsh-021-adaptation.mjs`（改名自 `verify-dsh-020-adaptation.mjs`）
+`node scripts/verify-dsh-021-adaptation.mjs`（改名自 `verify-dsh-020-adaptation.mjs`；0.3.0 起已升级并改名为 `verify-dsh-030-adaptation.mjs`）
 在**运行中的 0.2.1** 上逐项断言，**75 通过 / 0 失败**：
 
 | 契约 | 0.2.1 实测 |
@@ -159,7 +159,7 @@ L7 要求仿真会话的 preset **注册期**就不得含本地能力。`tools.g
    新增导出 `OPTIONAL_BUNDLE_TOOL_NAMES = ['subagent_codex','subagent_claude_code']`
    （0.2.1 把 Codex / Claude Code 改成按需安装，默认扫不到；仍进名单，装上就挡）。
 2. `scripts/scan-dsh-tool-names.mjs`：假名判定排除可选组，并在输出里点名说明。
-3. `scripts/verify-dsh-021-adaptation.mjs`：新增 `GUARD_021_NAMES` 断言。
+3. `scripts/verify-dsh-021-adaptation.mjs`（0.3.0 起改名为 `verify-dsh-030-adaptation.mjs`）：新增 `GUARD_021_NAMES` 断言。
 4. `scripts/test-preset-local-tools.mjs`：本地执行工具清单同步补齐（restrict 覆盖 + 执行期拒绝两条断言）。
 
 ### 3.5 怎么验证
@@ -167,7 +167,7 @@ L7 要求仿真会话的 preset **注册期**就不得含本地能力。`tools.g
 ```powershell
 node scripts/scan-dsh-tool-names.mjs --missing   # 悬空 0，未覆盖危险名 0
 node scripts/test-preset-local-tools.mjs         # 7/7
-node scripts/verify-dsh-021-adaptation.mjs       # 75 通过 0 失败
+node scripts/verify-dsh-030-adaptation.mjs       # 0.3.0 下 79 通过 0 失败（当时 0.2.1 下为 75 通过）
 ```
 
 守卫是 preset 行 import 的模块，运行中的 DSH 按 URL 缓存；**已经开着的会话**仍用旧名单，
