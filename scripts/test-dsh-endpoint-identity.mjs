@@ -13,8 +13,31 @@
  * 用法：node scripts/test-dsh-endpoint-identity.mjs
  * 退出码：0 = 全部通过；1 = 有失败。
  */
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
-import { probeDshBaseUrl } from '../src/dsh-endpoint.js';
+import os from 'node:os';
+import path from 'node:path';
+
+// 探活会读 DSH_HOME/.credentials.yaml 的浏览器会话签名密钥来铸造 Cookie。
+// CI 上没有真实 DSH 安装，这里用临时 DSH_HOME + 合法的会话密钥夹具，
+// 让本测试只验证身份校验逻辑本身，不依赖运行环境里是否已装 DSH。
+const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-bridge-endpoint-'));
+fs.writeFileSync(path.join(tempHome, '.credentials.yaml'), [
+  'records:',
+  '  client-connection/browser-session:',
+  '    kind: grant',
+  '    payload:',
+  '      version: 1',
+  `      secret: ${randomBytes(32).toString('base64url')}`,
+  ''
+].join('\n'), 'utf8');
+process.env.DSH_HOME = tempHome;
+process.on('exit', () => {
+  try { fs.rmSync(tempHome, { recursive: true, force: true }); } catch { /* ignore */ }
+});
+
+const { probeDshBaseUrl } = await import('../src/dsh-endpoint.js');
 
 let pass = 0;
 let fail = 0;
