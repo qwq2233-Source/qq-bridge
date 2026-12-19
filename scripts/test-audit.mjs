@@ -84,6 +84,8 @@ const tests = [
   'test-v2-wait.mjs', 'test-time-awareness.mjs', 'test-wait-backlog.mjs',
   // 端点自愈的身份校验：必须挡住「同一台机器上的另一个 DSH」（桌面版随机端口）。
   'test-dsh-endpoint-identity.mjs',
+  // 断线补收状态落盘（失败保 dirty + 重试）与媒体缓存目录级替换（覆盖率外的已确认缺陷）。
+  'test-backfill.mjs', 'test-media-cache.mjs',
   '../src/core/session-router.test.mjs',
 ];
 let failed = 0;

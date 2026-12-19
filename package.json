@@ -71,6 +71,7 @@
     "test-video:live": "node scripts/test-video.mjs --live",
     "health": "node scripts/health-check.mjs",
     "test:cache": "node scripts/test-media-cache.mjs",
+    "test:backfill": "node scripts/test-backfill.mjs",
     "test:admin": "node scripts/test-admin-commands.mjs",
     "test:admin-tokens": "node scripts/test-admin-tokens.mjs",
     "test:roles": "node scripts/test-admin-commands.mjs && node scripts/test-admin-tokens.mjs",

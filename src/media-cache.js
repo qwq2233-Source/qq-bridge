@@ -127,35 +127,62 @@ export function createMediaCache(options = {}) {
   }
 
   /**
-   * 写缓存。files 是 {文件名: Buffer}；写入前会先清理旧目录，避免同名残留。
+   * 写缓存。files 是 {文件名: Buffer}。
+   *
+   * 先在父目录里建临时目录，把文件与 meta 写齐，再整体换目录：旧目录先改名为 .old-*
+   * （Windows 上 rename 不能原子覆盖非空目录），换成功后删除旧目录；中途失败回滚旧目录
+   * 并清掉临时目录。这样同 key 重写不会留下上一次的孤儿文件，写失败也不会删掉旧缓存。
    * 失败只返回 false，绝不抛错（缓存坏掉不该让主流程失败）。
    */
   function put(kind, key, meta, files = {}) {
     if (!enabled || !key) return false;
     const dir = entryDir(kind, key);
+    const parent = path.dirname(dir);
+    const suffix = `${key.slice(0, 12)}-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const tmpDir = path.join(parent, `.tmp-${suffix}`);
+    const oldDir = path.join(parent, `.old-${suffix}`);
+    let movedOld = false;
     try {
-      fs.mkdirSync(dir, { recursive: true });
-      const names = [];
+      fs.mkdirSync(parent, { recursive: true });
+      // 同名清洗结果合并（后者覆盖前者），保证 estimateBytes 与实际落盘字节数一致。
+      const norm = new Map();
       for (const [rawName, buf] of Object.entries(files ?? {})) {
         if (!buf || !buf.length) continue;
-        const name = safeName(rawName, 'file');
-        writeAtomic(path.join(dir, name), buf);
+        norm.set(safeName(rawName, 'file'), buf);
+      }
+      fs.mkdirSync(tmpDir, { recursive: true });
+      let estimateBytes = 0;
+      const names = [];
+      for (const [name, buf] of norm) {
+        writeAtomic(path.join(tmpDir, name), buf);
         names.push(name);
+        estimateBytes += buf.length;
       }
       const now = new Date().toISOString();
       const record = {
         ...(meta ?? {}),
         key,
         files: names,
-        estimateBytes: names.reduce((sum, n) => sum + (files[n]?.length ?? 0), 0),
+        estimateBytes,
         createdAt: now,
         lastUsedAt: now,
         hits: 0
       };
-      writeAtomic(path.join(dir, 'meta.json'), JSON.stringify(record));
+      writeAtomic(path.join(tmpDir, 'meta.json'), JSON.stringify(record));
+      if (fs.existsSync(dir)) {
+        fs.renameSync(dir, oldDir);
+        movedOld = true;
+      }
+      fs.renameSync(tmpDir, dir);
+      movedOld = false;
+      if (fs.existsSync(oldDir)) removeEntry(oldDir);
       return true;
     } catch {
-      removeEntry(dir);
+      // 换目录失败：把旧缓存挪回去（还在 .old-* 里时），再清掉自己的临时目录。
+      if (movedOld) {
+        try { fs.renameSync(oldDir, dir); } catch {}
+      }
+      removeEntry(tmpDir);
       return false;
     }
   }

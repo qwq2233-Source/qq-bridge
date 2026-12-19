@@ -18,6 +18,7 @@
 //   R14 token 账本：被淘汰采样被新基线覆盖后不得重复计费
 //   R15 /api/send/* 失败路径的 st/now 越界（与 R2 同型，残留在这条旧发送工具真正走的端点）
 //   R16 reserved2 消息落库不得丢 kind/emojiId/summary/subType（表情 CDN 兜底与标签全靠它）
+//   R17 共享 MCP 不注入 SELF_KEY（生产跨会话绑定由插件 guard 执行），设计不得被悄悄改坏
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -978,6 +979,23 @@ await test('R16 appendSocialV2Message 保留 kind/emojiId/summary/subType', asyn
     // 兜底地址仍然能从落库后的字段推出来（这是 fetchOneBotImage 的实际输入）。
     assert.match(String(h.emojiCdnCandidates(stored.media[0].emojiId)[0] ?? ''), /gxh\.vip\.qq\.com/, '落库字段应足以推出 CDN 兜底地址');
   } finally { await h.close(); }
+});
+
+// ── R17. F-03 设计固化 ───────────────────────────────────────────────────────
+// 生产 MCP 是 profile 级共享进程，setup-dsh 不注入 QQ_BRIDGE_SELF_KEY；跨会话绑定由
+// preset 的 qq-tool-restrict 执行期守卫完成（从 exec.agent.id 解身份）。这两点必须保持，
+// 防止有人误以为 MCP 层 SELF_KEY 是生效防线而删掉插件守卫，或往共享进程里注入 SELF_KEY。
+await test('R17 setup-dsh 不注入 SELF_KEY，qq-tool-restrict 仍调用 sessionBindingDenial', async () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const setup = fs.readFileSync(path.join(root, 'scripts', 'setup-dsh.mjs'), 'utf8');
+  assert.equal(/QQ_BRIDGE_SELF_KEY/.test(setup), false,
+    '生产 MCP 是共享进程，setup-dsh 不应注入 QQ_BRIDGE_SELF_KEY');
+  const guard = fs.readFileSync(path.join(root, 'plugins', 'qq-agent-presets', 'qq-tool-restrict.mjs'), 'utf8');
+  assert.ok(guard.includes("import { sessionBindingDenial } from './qq-self-key.mjs'"),
+    '守卫必须引入会话绑定校验');
+  assert.ok(guard.includes('ctx.tools.guard('), '守卫必须注册到 ctx.tools.guard 的执行期检查');
+  assert.ok(/sessionBindingDenial\(\s*exec\s*,\s*exec\?\.arguments\s*\)/.test(guard),
+    '守卫执行期必须调用 sessionBindingDenial(exec, exec?.arguments)');
 });
 
 if (failures) {
