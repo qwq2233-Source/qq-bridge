@@ -10,6 +10,7 @@
 //
 // 这个模块只负责状态与空隙判定，网络与注入留在 bridge.js。
 import fs from 'node:fs';
+import path from 'node:path';
 
 export const BACKFILL_DEFAULTS = {
   enabled: true,
@@ -50,8 +51,24 @@ export function createBackfill({ file, log = () => {}, cfg = {} } = {}) {
     return { version: 1, keys: {} };
   }
 
+  /** 失败后的有限频率重试；unref 掉定时器，不阻止进程退出。 */
+  function retryDelayMs() {
+    return Math.max(1000, Math.min(Number(opts.flushEveryMs) || 60_000, 60_000));
+  }
+
+  function scheduleRetry() {
+    if (!enabled || dirty === false || timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      if (!dirty) return;
+      if (!saveNow()) scheduleRetry();
+    }, retryDelayMs());
+    if (typeof timer.unref === 'function') timer.unref();
+  }
+
+  /** @returns {boolean} 是否已成功落盘（关闭/无脏状态视为成功）。 */
   function saveNow() {
-    if (!enabled) return;
+    if (!enabled) return true;
     const keys = Object.keys(store.keys);
     if (keys.length > opts.maxKeys) {
       keys
@@ -62,34 +79,41 @@ export function createBackfill({ file, log = () => {}, cfg = {} } = {}) {
     }
     const text = JSON.stringify({ version: 1, keys: store.keys });
     const tmp = `${file}.${process.pid}.tmp`;
+    let saved = false;
     try {
-      const sep = file.lastIndexOf('/') >= 0 ? '/' : '\\';
-      const i = file.lastIndexOf(sep);
-      if (i > 0) fs.mkdirSync(file.slice(0, i), { recursive: true });
+      fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(tmp, text);
       fs.renameSync(tmp, file);
+      saved = true;
     } catch (error) {
       try {
         fs.writeFileSync(file, text);
-        try { fs.unlinkSync(tmp); } catch {}
+        saved = true;
       } catch (inner) {
         log(`断线补收：保存失败 ${error?.message ?? error} / ${inner?.message ?? inner}`);
       }
+    } finally {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
     }
-    dirty = false;
+    // 只有成功才清 dirty：失败后水位必须保持脏，等重试把新水位写下去，
+    // 否则重启会从旧水位补收（重复补收/水位倒退）。
+    if (saved) dirty = false;
+    // 失败也推进 lastFlushAt，避免每条新消息进来都立刻重试刷日志；重试节奏交给 scheduleRetry。
     lastFlushAt = Date.now();
+    return saved;
   }
 
   function scheduleFlush() {
     if (!enabled || dirty === false) return;
     if (Date.now() - lastFlushAt >= opts.flushEveryMs) {
-      saveNow();
+      if (!saveNow()) scheduleRetry();
       return;
     }
     if (timer) return;
     timer = setTimeout(() => {
       timer = null;
-      if (dirty) saveNow();
+      if (!dirty) return;
+      if (!saveNow()) scheduleRetry();
     }, Math.max(1000, opts.flushEveryMs));
     if (typeof timer.unref === 'function') timer.unref();
   }
@@ -152,7 +176,10 @@ export function createBackfill({ file, log = () => {}, cfg = {} } = {}) {
       clearTimeout(timer);
       timer = null;
     }
-    if (dirty) saveNow();
+    if (!dirty) return true;
+    const ok = saveNow();
+    if (!ok) scheduleRetry();
+    return ok;
   }
 
   function snapshot() {

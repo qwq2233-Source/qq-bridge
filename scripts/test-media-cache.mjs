@@ -139,6 +139,61 @@ check('settingsFingerprint 与键序无关', settingsFingerprint({ a: 1, b: 2 })
   check('clear 后清空', cache.stats().entries === 0);
 }
 
+// ── 10. 同 key 覆盖更新：不留孤儿文件，字节统计等于实际落盘 ──────────────────
+{
+  const cache = makeCache();
+  cache.clear();
+  const key = cacheKey('video', 'overwrite');
+  check('先写第一版', cache.put('video', key, { tag: 'first' }, { 'one.bin': Buffer.alloc(5, 1) }) === true);
+  check('同 key 写入第二版', cache.put('video', key, { tag: 'second' }, { 'two.bin': Buffer.alloc(7, 2) }) === true);
+  const dirKey = path.join(dir, 'video', key.slice(0, 2), key);
+  const names = fs.readdirSync(dirKey).sort();
+  check('同 key 重写只有新文件（无孤儿）', names.includes('two.bin') && !names.includes('one.bin'), names.join(','));
+  const hit = cache.get('video', key);
+  check('同 key 重写 meta 指向新文件', hit !== null && hit.meta.tag === 'second' && Object.keys(hit.files).join(',') === 'two.bin');
+  check('stats 字节等于实际落盘字节', cache.stats().bytes === 7, `实际 ${cache.stats().bytes}`);
+}
+
+// ── 11. 特殊文件名（中文/空格/../超长）：可读回且字节统计正确 ─────────────────
+{
+  const cache = makeCache();
+  cache.clear();
+  const key = cacheKey('video', 'special-names');
+  const ok = cache.put('video', key, { tag: 'special' }, {
+    '中文 名.bin': Buffer.alloc(3, 1),
+    '../evil.bin': Buffer.alloc(4, 2),
+    ['x'.repeat(120) + '.bin']: Buffer.alloc(5, 3)
+  });
+  check('特殊文件名 put 成功', ok === true);
+  const hit = cache.get('video', key);
+  check('特殊文件名可读回', hit !== null && Object.keys(hit.files).length === 3);
+  check('特殊文件名字节统计正确', cache.stats().bytes === 12, `实际 ${cache.stats().bytes}`);
+  const hd = path.join(dir, 'video', key.slice(0, 2), key);
+  const onDisk = fs.readdirSync(hd).filter((n) => n !== 'meta.json');
+  const diskBytes = onDisk.reduce((s, n) => s + fs.statSync(path.join(hd, n)).size, 0);
+  check('落盘文件实际字节等于 meta 记录', diskBytes === 12, `磁盘 ${diskBytes}`);
+}
+
+// ── 12. 写入失败：旧缓存保留、不留临时目录 ──────────────────────────────────
+{
+  const cache = makeCache();
+  cache.clear();
+  const key = cacheKey('video', 'keep-old');
+  const good = Buffer.from('old-good');
+  check('先写入旧缓存', cache.put('video', key, { tag: 'old' }, { 'old.bin': good }) === true);
+  const circular = {};
+  circular.self = circular;
+  // JSON.stringify(circular) 抛错，模拟写入中途失败（meta 已写盘/换目录之前）
+  const failed = cache.put('video', key, { tag: 'bad', circ: circular }, { 'new.bin': Buffer.from('new') });
+  check('写入失败时 put 返回 false', failed === false);
+  const hit = cache.get('video', key);
+  check('写失败后旧缓存仍在', hit !== null && hit.meta.tag === 'old' && hit.files['old.bin']?.equals(good) === true);
+  const parent = path.join(dir, 'video', key.slice(0, 2));
+  const leftovers = fs.readdirSync(parent).filter((n) => n.startsWith('.tmp-') || n.startsWith('.old-'));
+  check('写失败不留临时目录', leftovers.length === 0, leftovers.join(','));
+  check('写失败后 stats 仍为旧体积', cache.stats().bytes === good.length, `实际 ${cache.stats().bytes}`);
+}
+
 fs.rmSync(tmpRoot, { recursive: true, force: true });
 console.log(`\n${fail === 0 ? '🎉' : '❌'} 媒体缓存测试：${pass} 通过 / ${fail} 失败`);
 process.exitCode = fail ? 1 : 0;
