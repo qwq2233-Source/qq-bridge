@@ -44,7 +44,7 @@
 6. **回复审计（桥接层硬拦截）**：agent 回复文本若包含本机路径（`C:\`、`/home/` 等）或凭据特征（token/password/secret/api key 等）→ **整条拦截不发送**，并告知"被安全策略拦截"。
 7. **人格由桥接注入**：角色设定来自 `state/current-role.json` + `roles/<角色>.md`，桥接注入到消息；群友口头要求改角色无效（桥接直接拦截），agent 也无文件工具自行更改。
 8. **静默模式**：`current-role.json` 的 `mode: "silent"` 时，群友消息不再投递给 agent（仅记录日志），只有管理员消息可对话。
-9. **执行期会话绑定（SELF_KEY）**：凡**参数表里声明了 `key`** 的 QQ 工具，调用前都会比对「这次调用所属的 DSH 会话」。
+9. **执行期会话绑定（DSH 插件守卫）**：凡**参数表里声明了 `key`** 的 QQ 工具，调用前都会比对「这次调用所属的 DSH 会话」（由 preset 的 `qq-tool-restrict` 执行期守卫完成；MCP 层的 `QQ_BRIDGE_SELF_KEY` 仅为单测/嵌入场景的纵深防御，生产共享进程不注入）。
    - 支持 `target` 作为 `key` 别名的工具同样校验可信会话；缺少目标、别名冲突或跨会话目标一律拒绝。旧发送工具按实际 `groupId` / `userId` 校验，不能通过省略 `key` 跳过绑定。
    - 桥接建会话时预分配 `qqb-<g|p>-<群号>-<随机后缀>` 形式的 sessionId（模型看不到也改不了）；
      preset 的 `qq-tool-restrict` 守卫从 `exec.agent.id` 解出可信身份，再与模型给的 `key` 比对。
