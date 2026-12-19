@@ -14,7 +14,7 @@ QQ ↔ SnowLuma ↔ qq-bridge ↔ DeepSeek Harness ↔ 模型服务
 ```
 
 > [!NOTE]
-> **本仓库是 Fork，也是当前仍在维护的版本线。** 上游 [`Derpyu520/qq-bridge`](https://github.com/Derpyu520/qq-bridge) 自 2026-11-11 起停止更新，本仓库接手维护：架构与许可和上游一致，发布线为 `v0.2.1-r2`（对应 DSH `0.2.1-rc.2`），本地增强的设计说明放在 `docs/guides/`。
+> **本仓库是 Fork，也是当前仍在维护的版本线。** 上游 [`Derpyu520/qq-bridge`](https://github.com/Derpyu520/qq-bridge) 自 2026-11-11 起停止更新.架构与许可和上游一致，发布线为 `v0.2.1-r2`（对应 DSH `0.2.1-rc.2`），本地增强的设计说明放在 `docs/guides/`。
 > 协议端 **SnowLuma 已停止维护**。桥接本身只依赖 OneBot v11 的 `wsUrl` / `httpUrl` / `accessToken` 三个字段，换端与回滚步骤见[换协议端](docs/guides/ENDPOINT_SWITCH.md)。
 
 ## 能做什么
