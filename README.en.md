@@ -1,6 +1,6 @@
 # qq-bridge
 
-[中文](README.md) · [Setup guide](docs/guides/DSH_SETUP.md) · [Issues](https://github.com/Derpyu520/qq-bridge/issues)
+[中文](README.md) · [Setup guide](docs/guides/DSH_SETUP.md) · [Issues](https://github.com/qwq2233-Source/qq-bridge/issues)
 
 A local message bridge that forwards message events and AI replies between the **OneBot v11 interfaces provided by SnowLuma** and [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness).
 
@@ -14,7 +14,7 @@ QQ ↔ SnowLuma ↔ qq-bridge ↔ DeepSeek Harness ↔ Model provider
 ```
 
 > [!NOTE]
-> **This repository is a fork, and the line still under maintenance.** The upstream [`Derpyu520/qq-bridge`](https://github.com/Derpyu520/qq-bridge) stopped receiving updates on 2026-11-11; this fork continues it with the same architecture and license. The release line is `v0.2.1-r2` (DSH `0.2.1-rc.2`), and `docs/guides/` documents the local additions.
+> **This repository is a fork, and the line still under maintenance.** The upstream [`Derpyu520/qq-bridge`](https://github.com/Derpyu520/qq-bridge) stopped receiving updates on 2026-11-11; this fork continues it with the same architecture and license. The release line is `v0.2.1-r2`, adapted for DSH `0.2.1-rc.2` and `0.3.0-rc.4`, and `docs/guides/` documents the local additions.
 > The **SnowLuma** backend is no longer maintained either. The bridge only depends on the OneBot v11 fields `wsUrl` / `httpUrl` / `accessToken`; switching endpoints and rolling back is covered in [Switching the OneBot endpoint](docs/guides/ENDPOINT_SWITCH.md).
 
 ## Features
@@ -35,7 +35,7 @@ QQ ↔ SnowLuma ↔ qq-bridge ↔ DeepSeek Harness ↔ Model provider
 
 Use **Windows 10 / 11 and Node.js ≥ 22.13**, with these two services running separately:
 
-- **DSH Web**: validation records cover `0.2.0-rc.2` / `0.2.1-rc.2`. See [compatibility](docs/guides/DSH_SETUP.md#兼容范围) for other versions.
+- **DSH Web**: validation records cover `0.2.0-rc.2` / `0.2.1-rc.2` / `0.3.0-rc.4`. See [compatibility](docs/guides/DSH_SETUP.md#兼容范围) for other versions. DSH `0.3.0-rc.4` itself requires Node.js `^24.22.3 || >=26.13.1`; prepare the matching Node for the DSH version you choose.
 - **SnowLuma**: follow the [upstream instructions](https://github.com/SnowLuma/SnowLuma) to install, start, and sign in. Enable its OneBot **WebSocket server** and **HTTP API**.
 
 ### 1. Get the project
@@ -43,13 +43,13 @@ Use **Windows 10 / 11 and Node.js ≥ 22.13**, with these two services running s
 Run in PowerShell:
 
 ```powershell
-git clone https://github.com/Derpyu520/qq-bridge.git
+git clone https://github.com/qwq2233-Source/qq-bridge.git
 cd qq-bridge
 npm install
 Copy-Item config.example.json config.json
 ```
 
-`main` is the release branch; `dev` is for development and testing.
+`v021r2` is the default and current release branch; `main` / `dev` are historical branches inherited from the upstream.
 
 ### 2. Configure
 
@@ -71,7 +71,7 @@ When running on the same machine, normally leave `dsh.authToken` empty so the br
 node scripts/setup-dsh.mjs
 ```
 
-This installs the chat presets and MCP tools into DSH. **It is required for a fresh installation.** Restart DSH afterwards. For profiles other than `web`, see the [setup guide](docs/guides/DSH_SETUP.md#安装步骤).
+This installs the chat presets and MCP tools into DSH, **required for a fresh installation**. It records the current `node` path in the MCP configuration, so run it with a Node you intend to keep. Restart DSH afterwards. For profiles other than `web`, see the [setup guide](docs/guides/DSH_SETUP.md#安装步骤).
 
 ### 4. Start and test
 
@@ -79,7 +79,7 @@ This installs the chat presets and MCP tools into DSH. **It is required for a fr
 npm start
 ```
 
-Open the [local console](http://127.0.0.1:3100) and sign in with the token printed at startup. Automatically generated tokens are stored in `state/console-token`. New installations default to second-generation simulation (`reserved2`), which speaks selectively; switch to `chat` for an initial message test from an allowed conversation.
+Open the [local console](http://127.0.0.1:3100) and sign in with the token printed at startup. The generated token lives in the state directory (`state/console-token` by default, or under `paths.stateDir` when configured). New installations default to second-generation simulation (`reserved2`), which speaks selectively; switch to `chat` for an initial message test from an allowed conversation.
 
 On Windows, `start.bat` also runs the bridge with automatic restart. Closing its window stops it.
 
@@ -100,11 +100,13 @@ Most detailed documentation is currently in Chinese.
 | Report a vulnerability | [Security policy](SECURITY.md) |
 | Find other documentation | [Documentation index](docs/README.md) |
 
-Develop on `dev` and run the offline suite before submitting a PR:
+Run the offline suite (60 scripts, including the reconnect-backfill and media-cache regressions) before submitting a PR:
 
 ```powershell
 npm run test:audit
 ```
+
+For just those two areas, run `npm run test:backfill` / `npm run test:cache`.
 
 ## Usage boundaries and license
 

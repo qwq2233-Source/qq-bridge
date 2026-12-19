@@ -1,6 +1,6 @@
 # qq-bridge
 
-[English](README.en.md) · [安装指南](docs/guides/DSH_SETUP.md) · [问题反馈](https://github.com/Derpyu520/qq-bridge/issues)
+[English](README.en.md) · [安装指南](docs/guides/DSH_SETUP.md) · [问题反馈](https://github.com/qwq2233-Source/qq-bridge/issues)
 
 qq-bridge 是一个本地消息桥接工具，在 SnowLuma 提供的 **OneBot v11 接口**与 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 之间转发消息事件和 AI 回复。
 
@@ -14,7 +14,7 @@ QQ ↔ SnowLuma ↔ qq-bridge ↔ DeepSeek Harness ↔ 模型服务
 ```
 
 > [!NOTE]
-> **本仓库是 Fork，也是当前仍在维护的版本线。** 上游 [`Derpyu520/qq-bridge`](https://github.com/Derpyu520/qq-bridge) 自 2026-11-11 起停止更新.架构与许可和上游一致，发布线为 `v0.2.1-r2`（对应 DSH `0.2.1-rc.2`），本地增强的设计说明放在 `docs/guides/`。
+> **本仓库是 Fork，也是当前仍在维护的版本线。** 上游 [`Derpyu520/qq-bridge`](https://github.com/Derpyu520/qq-bridge) 自 2026-11-11 起停止更新。架构与许可和上游一致，发布线为 `v0.2.1-r2`，已适配 DSH `0.2.1-rc.2` 与 `0.3.0-rc.4`，本地增强的设计说明放在 `docs/guides/`。
 > 协议端 **SnowLuma 已停止维护**。桥接本身只依赖 OneBot v11 的 `wsUrl` / `httpUrl` / `accessToken` 三个字段，换端与回滚步骤见[换协议端](docs/guides/ENDPOINT_SWITCH.md)。
 
 ## 能做什么
@@ -35,7 +35,7 @@ QQ ↔ SnowLuma ↔ qq-bridge ↔ DeepSeek Harness ↔ 模型服务
 
 准备好 **Windows 10 / 11、Node.js ≥ 22.13**，以及以下两个独立运行的服务：
 
-- **DSH Web**：当前有 `0.2.0-rc.2` / `0.2.1-rc.2` 的验证记录，其他版本见[兼容范围](docs/guides/DSH_SETUP.md#兼容范围)。
+- **DSH Web**：当前有 `0.2.0-rc.2` / `0.2.1-rc.2` / `0.3.0-rc.4` 的验证记录，其他版本见[兼容范围](docs/guides/DSH_SETUP.md#兼容范围)。DSH `0.3.0-rc.4` 本身要求 Node.js `^24.22.3 || >=26.13.1`，需按所选 DSH 版本准备对应的 Node。
 - **SnowLuma**：请自行按[上游文档](https://github.com/SnowLuma/SnowLuma)安装、启动并登录，开启 OneBot **WebSocket 服务端**和 **HTTP API**。
 
 ### 1. 获取项目
@@ -43,13 +43,13 @@ QQ ↔ SnowLuma ↔ qq-bridge ↔ DeepSeek Harness ↔ 模型服务
 在 PowerShell 中运行：
 
 ```powershell
-git clone https://github.com/Derpyu520/qq-bridge.git
+git clone https://github.com/qwq2233-Source/qq-bridge.git
 cd qq-bridge
 npm install
 Copy-Item config.example.json config.json
 ```
 
-默认分支 `main` 为正式发布线；`dev` 用于开发与测试。
+默认分支 `v021r2` 为当前发布线；`main` / `dev` 是上游留下的历史分支。
 
 ### 2. 填写配置
 
@@ -71,7 +71,7 @@ Copy-Item config.example.json config.json
 node scripts/setup-dsh.mjs
 ```
 
-这一步会把聊天预设和 MCP 工具接入 DSH，**首次安装也必须执行**。完成后重启 DSH；使用非 `web` profile 时见[安装指南](docs/guides/DSH_SETUP.md#安装步骤)。
+这一步会把聊天预设和 MCP 工具接入 DSH，**首次安装也必须执行**，且会用当前 `node` 的路径写入 MCP 配置，请使用计划长期保留的 Node。完成后重启 DSH；使用非 `web` profile 时见[安装指南](docs/guides/DSH_SETUP.md#安装步骤)。
 
 ### 4. 启动并测试
 
@@ -79,7 +79,7 @@ node scripts/setup-dsh.mjs
 npm start
 ```
 
-打开 [本地控制台](http://127.0.0.1:3100)，用启动日志中的令牌登录；自动生成的令牌保存在 `state/console-token`。新装默认使用二代仿真模式（`reserved2`），会选择性发言；测试收发时可先切到 `chat`，再从白名单会话发送消息。
+打开 [本地控制台](http://127.0.0.1:3100)，用启动日志中的令牌登录；自动生成的令牌保存在状态目录的 `console-token`（默认 `state/console-token`，配置了 `paths.stateDir` 时在其目录下）。新装默认使用二代仿真模式（`reserved2`），会选择性发言；测试收发时可先切到 `chat`，再从白名单会话发送消息。
 
 Windows 也可双击 `start.bat` 以守护模式运行，关闭窗口即停止。
 
@@ -98,11 +98,13 @@ Windows 也可双击 `start.bat` 以守护模式运行，关闭窗口即停止�
 | 报告安全漏洞 | [安全报告](SECURITY.md) |
 | 查找其他说明 | [文档索引](docs/README.md) |
 
-开发基于 `dev`，提交 PR 前运行离线回归：
+提交 PR 前运行离线回归（共 60 个脚本，包含断线补收落盘与媒体缓存的回归）：
 
 ```powershell
 npm run test:audit
 ```
+
+只验证这两块时可单独运行 `npm run test:backfill` / `npm run test:cache`。
 
 ## 使用边界与许可
 
